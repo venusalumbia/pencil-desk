@@ -1,0 +1,107 @@
+.sketch-head {
+  gap: 10px;
+}
+.sketch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.sketch-actions button {
+  white-space: nowrap;
+}
+.sketch-expanded #workbench > .top,
+.sketch-expanded #rail,
+.sketch-expanded .workbar {
+  display: none;
+}
+.sketch-expanded .shell {
+  grid-template-columns: minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
+#sketch.sketch-full {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  background: white;
+  overscroll-behavior: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.sketch-full #sketch-drawing,
+.sketch-full .dw,
+.sketch-full .dw-stage,
+.sketch-full .dw-paper {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.sketch-full .dw-paper {
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+}
+.sketch-full .sketch-head {
+  position: absolute;
+  z-index: 1;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  margin: 0;
+  pointer-events: none;
+}
+.sketch-full .sketch-head > :first-child {
+  display: none;
+}
+.sketch-full .sketch-actions button {
+  pointer-events: auto;
+  box-shadow: 0 1px 8px #1a35291a;
+}
+.sketch-full #expand-sketch {
+  background: var(--paper);
+}
+.sketch-full .dw-toolbar {
+  position: absolute;
+  z-index: 1;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  width: max-content;
+  max-width: calc(100% - 24px);
+  border-radius: 13px;
+  box-shadow: 0 1px 8px #1a35291a;
+  pointer-events: none;
+}
+.sketch-full .dw-toolbar button:not(:disabled) {
+  pointer-events: auto;
+}
+.sketch-full .dw-panel {
+  top: calc(max(12px, env(safe-area-inset-top)) + 56px);
+  left: max(12px, env(safe-area-inset-left));
+}
+.sketch-full .dw-feedback {
+  position: absolute;
+  z-index: 2;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: max(12px, env(safe-area-inset-left));
+}
+.sketch-full .dw-zoom {
+  top: calc(max(12px, env(safe-area-inset-top)) + 46px);
+  right: max(12px, env(safe-area-inset-right));
+}
+@media (max-width: 760px) {
+  .sketch-full .dw-toolbar {
+    top: calc(max(12px, env(safe-area-inset-top)) + 49px);
+  }
+  .sketch-full .dw-panel {
+    top: calc(max(12px, env(safe-area-inset-top)) + 104px);
+  }
+  .sketch-full .dw-zoom {
+    top: calc(max(12px, env(safe-area-inset-top)) + 105px);
+  }
+}

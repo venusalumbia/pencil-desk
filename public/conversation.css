@@ -1,0 +1,234 @@
+.pd-conversation {
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+  min-height: 0;
+  scrollbar-width: thin;
+  overflow-anchor: none;
+}
+.pd-thread {
+  position: relative;
+  min-height: 100%;
+  box-sizing: border-box;
+  isolation: isolate;
+}
+.pd-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 4%, 48px) 72px;
+  box-sizing: border-box;
+}
+.pd-message {
+  min-width: 0;
+  color: var(--pd-text, #33342f);
+  font-size: 15px;
+  line-height: 1.78;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.pd-message-role {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.055em;
+  line-height: 1.4;
+  color: var(--pd-role, #777365);
+  margin-bottom: 8px;
+}
+.pd-message[data-role='user'] {
+  margin-left: auto;
+  max-width: 90%;
+}
+.pd-message[data-role='user'] .pd-message-role {
+  text-align: right;
+}
+.pd-message[data-role='user'] .pd-message-body {
+  background: var(--pd-user, #f3f0e8);
+  padding: 10px 15px;
+  border-radius: 15px 15px 4px 15px;
+}
+.pd-message-body > :first-child {
+  margin-top: 0;
+}
+.pd-message-body > :last-child {
+  margin-bottom: 0;
+}
+.pd-message-body p {
+  margin: 0.65em 0;
+}
+.pd-message-body h1,
+.pd-message-body h2,
+.pd-message-body h3,
+.pd-message-body h4,
+.pd-message-body h5,
+.pd-message-body h6 {
+  line-height: 1.46;
+  margin: 1em 0 0.35em;
+  font-weight: 650;
+}
+.pd-message-body h1 {
+  font-size: 1.5em;
+}
+.pd-message-body h2 {
+  font-size: 1.3em;
+}
+.pd-message-body h3 {
+  font-size: 1.13em;
+}
+.pd-message-body ul,
+.pd-message-body ol {
+  padding-inline-start: 1.55em;
+  margin: 0.6em 0;
+}
+.pd-message-body li + li {
+  margin-top: 0.25em;
+}
+.pd-message-body a {
+  color: var(--pd-link, #36726b);
+  text-underline-offset: 0.16em;
+}
+.pd-message-body blockquote {
+  margin: 0.8em 0;
+  border-inline-start: 3px solid #c3bbae;
+  padding-inline-start: 1em;
+  color: #656358;
+}
+.pd-message-body pre,
+.pd-message-body code {
+  font:
+    0.9em/1.55 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  background: #efede7;
+  border-radius: 4px;
+}
+.pd-message-body code {
+  padding: 0.12em 0.32em;
+}
+.pd-message-body pre {
+  padding: 12px;
+  overflow: auto;
+}
+.pd-message-body pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+.pd-table {
+  overflow: auto;
+  max-width: 100%;
+  margin: 0.8em 0;
+}
+.pd-table table {
+  border-collapse: collapse;
+  font-size: 0.92em;
+  min-width: 45%;
+}
+.pd-table th,
+.pd-table td {
+  padding: 5px 10px;
+  border: 1px solid #dcdad1;
+}
+.pd-table th {
+  background: #f2f0e9;
+  text-align: left;
+}
+.pd-message-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.7em 0;
+  border-radius: 4px;
+}
+.pd-message-body hr {
+  border: 0;
+  border-top: 1px solid #dcdad1;
+}
+.pd-ink,
+.pd-note-pins {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.pd-ink {
+  z-index: 2;
+  fill: none;
+  stroke: var(--pd-ink, #ad5b38);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pd-leader {
+  stroke-width: 1.3;
+}
+.pd-preview {
+  stroke: var(--pd-ink, #ad5b38);
+  stroke-width: 2.2;
+}
+.pd-note-pins {
+  z-index: 3;
+}
+.pd-note-pin {
+  position: absolute;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  min-width: 24px;
+  height: 24px;
+  border: 1px solid #b06d4c;
+  border-radius: 7px;
+  background: #fcf1df;
+  color: #824224;
+  font: 650 12px/1 system-ui;
+  display: grid;
+  place-items: center;
+  padding: 0 4px;
+  cursor: pointer;
+}
+.pd-note-pin.pd-question {
+  color: #174d95;
+  border-color: #467abe;
+  background: #e7f1ff;
+  white-space: nowrap;
+}
+.pd-note-pin::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.pd-annotating .pd-thread {
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pinch-zoom;
+}
+.pd-gesture-hint {
+  position: sticky;
+  bottom: 12px;
+  z-index: 4;
+  margin: -34px auto 6px;
+  width: max-content;
+  max-width: 95%;
+  padding: 5px 12px;
+  border-radius: 12px;
+  color: #fff;
+  background: #514b42;
+  font: 12px/1.5 system-ui;
+  pointer-events: none;
+}
+.pd-gesture-hint[hidden] {
+  display: none;
+}
+
+.pd-missing-image {
+  font-size: 0.86em;
+  color: #756d62;
+  font-style: italic;
+}

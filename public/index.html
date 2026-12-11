@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#f6f7f2" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="icon" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <title>擘画师 · Codex 批注台</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="conversation.css" />
+    <link rel="stylesheet" href="drawing.css" />
+    <link rel="stylesheet" href="sketch-expand.css" />
+  </head>
+  <body>
+    <div id="workbench">
+      <header class="top">
+        <div class="brand"><span class="brandmark" aria-hidden="true">✎</span>擘画师</div>
+        <span class="brandline"></span><span class="subbrand">Codex 批注台</span>
+        <div class="navtabs" aria-label="工作视图">
+          <button id="read-tab" aria-pressed="true">对话</button
+          ><button id="sketch-tab" aria-pressed="false">草图</button>
+        </div>
+        <span id="connection" role="status"><i></i> 正在连接</span>
+      </header>
+      <div class="shell">
+        <aside id="rail">
+          <div class="railhead">
+            <span class="eyebrow">当前会话</span
+            ><button class="close-mobile iconbtn" id="close-rail" aria-label="关闭目录">×</button>
+          </div>
+          <h2 id="thread-title">Codex 对话</h2>
+          <section>
+            <h3>对话目录</h3>
+            <div id="outline"></div>
+          </section>
+          <section>
+            <h3>我的批注 <span id="note-count">0</span></h3>
+            <div id="note-list"></div>
+          </section>
+          <div class="railfoot" id="save-state">草稿随编辑保存</div>
+        </aside>
+        <main>
+          <div class="workbar">
+            <button id="menu" class="iconbtn" aria-label="查看会话目录与批注">☰</button>
+            <div class="workspace-title">
+              <span id="view-label">对话</span><span id="mode-label">阅读</span>
+            </div>
+            <div class="actions">
+              <button class="btn" id="mode">✎ 批注模式</button
+              ><button class="btn" id="round-summary" aria-expanded="false" aria-controls="summary-editor">
+                总说明</button
+              ><button class="primary" id="send-main" disabled>发送批注</button>
+            </div>
+          </div>
+          <div id="gesture-help" hidden>
+            <div class="annotation-history" role="group" aria-label="批注操作">
+              <button id="undo-annotation" type="button" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path id="undo-path" d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></svg>撤回
+              </button>
+              <button id="redo-annotation" type="button" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#undo-path" transform="translate(24 0) scale(-1 1)"/></svg>重做
+              </button>
+            </div>
+            <span>用笔圈住内容，再向外引线，或用手指轻点落点直接键入。</span>
+          </div>
+          <div id="reader" class="reader" tabindex="-1"></div>
+          <div id="sketch" hidden>
+            <div class="sketch-head">
+              <div>
+                <span class="eyebrow">绘图</span>
+                <h1>我的草图</h1>
+              </div>
+              <div class="sketch-actions">
+                <button
+                  class="btn"
+                  id="expand-sketch"
+                  type="button"
+                  aria-controls="sketch-drawing"
+                  aria-expanded="false"
+                >
+                  展开整页
+                </button>
+                <button class="primary" id="attach-sketch">加入待发批注</button>
+              </div>
+            </div>
+            <div id="sketch-drawing"></div>
+          </div>
+          <div id="gate" hidden>
+            <div class="gatebox">
+              <span class="brandmark">✎</span>
+              <h1>连接你的 Mac</h1>
+              <p id="gate-info">用 iPad 相机扫描 Mac 配对页上的二维码，即可打开当前对话。</p>
+              <a id="local-pair" href="/pair" class="btn" hidden>查看配对二维码</a>
+            </div>
+          </div>
+        </main>
+      </div>
+      <div id="rail-shade" hidden></div>
+      <section id="editor" role="dialog" aria-label="批注编辑器" hidden>
+        <header>
+          <span class="notetag" id="editor-number"></span><strong id="editor-title">批注</strong>
+          <div class="spacer"></div>
+          <button id="undo-open" type="button" aria-label="撤回这条批注" title="撤回这条批注" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#undo-path"/></svg>
+          </button>
+          <button id="expand" class="btn small">展开整页</button
+          ><button id="fold" class="iconbtn" aria-label="收起批注">×</button>
+        </header>
+        <div class="editor-compose">
+          <label class="fieldlabel" for="comment">批注内容</label>
+          <textarea id="comment" placeholder="写下意见，或在下面手写、画图…" rows="3"></textarea>
+          <button type="button" id="start-typing" aria-controls="comment" hidden>轻点键入意见，或在下方手写、画图…</button>
+        </div>
+        <div class="editor-body">
+          <blockquote id="quote"></blockquote>
+          <details id="anchor-preview" hidden>
+            <summary>查看圈选区域</summary>
+            <img alt="将随批注一同发送的圈画区域" />
+          </details>
+          <div class="edrow">
+            <div class="navtabs kindtabs">
+              <button id="normal-kind">普通批注</button><button id="question-kind">问题型</button>
+            </div>
+            <span id="editor-status"></span>
+          </div>
+
+          <div class="edrow chips">
+            <button id="toggle-ink" class="btn small">✎ 手写 / 涂鸦</button
+            ><label id="photo-label" class="btn small"
+              >＋ 引用图片<input id="photos" type="file" accept="image/*" multiple hidden
+            /></label>
+          </div>
+          <div id="photo-strip"></div>
+          <div id="note-ink" hidden></div>
+          <div id="answer-area" hidden>
+            <h3>侧边回答</h3>
+            <div id="answer-text"></div>
+          </div>
+        </div>
+        <footer>
+          <button id="delete-note" class="textbtn">删除批注</button>
+          <div class="spacer"></div>
+          <button id="editor-done" class="primary">收起并保存</button>
+        </footer>
+      </section>
+      <section id="summary-editor" role="dialog" aria-labelledby="summary-title" hidden>
+        <header>
+          <strong id="summary-title">本轮总说明</strong>
+          <div class="spacer"></div>
+          <button id="close-summary" class="iconbtn" aria-label="收起总说明">×</button>
+        </header>
+        <div class="editor-body">
+          <textarea
+            id="summary-text"
+            aria-label="本轮总说明"
+            placeholder="可选。写下整体目标、处理顺序或几条批注之间的关系。"
+            rows="5"
+            maxlength="6000"
+          ></textarea>
+        </div>
+      </section>
+      <dialog id="review">
+        <h2 id="review-title">发送到主对话</h2>
+        <p>以下普通批注将一起交给当前 Mac 上的 Codex。</p>
+        <blockquote id="review-summary" hidden></blockquote>
+        <div id="review-list"></div>
+        <footer>
+          <button id="cancel-review" class="btn">返回</button
+          ><button id="confirm-review" class="primary">确认发送</button>
+        </footer>
+      </dialog>
+      <div id="toast" role="status" hidden></div>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
