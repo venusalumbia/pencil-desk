@@ -1,0 +1,1144 @@
+import { createConversation, renderMessageBody } from './conversation.js'
+import { createDrawing, drawingPNG, hasDrawing } from './drawing.js'
+import { createSketchExpansion } from './sketch-expand.js'
+import { read, write, entries } from './store.js'
+const $ = (id) => document.getElementById(id)
+const sketchExpansion = createSketchExpansion($('sketch'), $('expand-sketch'))
+const uuid = () => {
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6] & 15) | 64
+  b[8] = (b[8] & 63) | 128
+  return Array.from(
+    b,
+    (x, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + x.toString(16).padStart(2, '0'),
+  ).join('')
+}
+const docs = new Map(),
+  jobs = new Map(),
+  anchorImages = new Map(),
+  drawingDrafts = new Set()
+// Only creations in this page belong to its undo history. Never infer
+// ownership from timestamps of drafts synced from another device.
+const createdHere = [], redoStack = []
+function forgetCreation(id) {
+  const i = createdHere.indexOf(id)
+  if (i >= 0) createdHere.splice(i, 1)
+  const j = redoStack.findIndex(entry => entry.draft?.id === id)
+  if (j >= 0) redoStack.splice(j, 1)
+}
+function latestCreation() {
+  while (createdHere.length) {
+    const n = note(createdHere.at(-1))
+    if (n && !sealed(n)) return n
+    createdHere.pop()
+  }
+}
+function refreshHistory() {
+  const drawing = conversation.hasGesture()
+  const latest = latestCreation()
+  const eligible = mode && page === 'read' && !busy
+  const current = latest && latest.id === opened
+  $('undo-open').hidden = !eligible || drawing || !current
+  $('undo-annotation').disabled = !eligible || !(drawing || (latest && (!opened || current)))
+  $('undo-annotation').title = drawing ? '撤回当前圈画' : '撤回最近创建的批注'
+  $('redo-annotation').disabled = !eligible || drawing || !redoStack.length
+}
+function undoAnnotation() {
+  if (!mode || busy || page !== 'read') return
+  if (conversation.hasGesture()) {
+    const selection = conversation.undoGesture()
+    if (selection) redoStack.push({ selection })
+    refreshHistory()
+    return
+  }
+  const draft = latestCreation()
+  if (!draft || (opened && draft.id !== opened)) return
+  if (opened) closeEditor()
+  createdHere.pop()
+  redoStack.push({ draft })
+  save(draft.id, null)
+  renderNotes()
+}
+function redoAnnotation() {
+  if (!mode || busy || page !== 'read' || conversation.hasGesture()) return
+  const entry = redoStack.pop()
+  if (!entry) return
+  if (entry.selection) {
+    if (!conversation.redoGesture(entry.selection)) toast('原消息已不在当前对话中')
+  } else {
+    const n = entry.draft
+    if (!note(n.id) && !sealed(n)) {
+      save(n.id, n)
+      createdHere.push(n.id)
+      renderNotes()
+    }
+  }
+  refreshHistory()
+}
+// Image decoding can finish while the draft is undone. Patch its snapshot
+// without recreating a deleted note or losing the attachment on redo.
+function patchDraft(id, update) {
+  const current = note(id)
+  if (current) {
+    if (!sealed(current)) save(id, update(current))
+    return
+  }
+  const entry = redoStack.find(item => item.draft?.id === id)
+  if (entry) entry.draft = update(entry.draft)
+}
+let reviewedBatch = null,
+  editingSummaryRound = null
+let thread = '',
+  prefix = '',
+  mode = false,
+  page = 'read',
+  opened = null,
+  inkWidget = null,
+  sketchWidget = null,
+  full = false,
+  inkShown = false,
+  editRect = null,
+  historyTag = '',
+  messages = [],
+  syncTimer,
+  drawingSaveTimer,
+  pollTimer,
+  toastTimer,
+  busy = false,
+  firstPaint = true,
+  initial = true,
+  syncing = null,
+  polling = false,
+  watermark = 0
+const localKey = (k) => 'pencil.' + thread + '.' + k
+function toast(str) {
+  $('toast').textContent = str
+  $('toast').hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 4800)
+}
+function connection(yes) {
+  $('connection').classList.toggle('online', yes)
+  $('connection').lastChild.textContent = yes ? ' Mac 已连接' : ' 等待重连'
+}
+async function request(path, body) {
+  const opts =
+    body === undefined
+      ? {}
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+  const response = await fetch('/api/' + path, { ...opts, cache: 'no-store' })
+  const data = await response.json()
+  if (!response.ok) {
+    const e = new Error(data.error || '连接失败')
+    e.status = response.status
+    throw e
+  }
+  return data
+}
+function gate(text) {
+  $('gate').hidden = false
+  $('gate-info').textContent = text
+  $('local-pair').hidden = !['localhost', '127.0.0.1'].includes(location.hostname)
+  connection(false)
+}
+function notes() {
+  return [...docs.values()]
+    .map((r) => r.value)
+    .filter((n) => n?.type === 'note')
+    .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
+}
+function note(id) {
+  return docs.get(id)?.value
+}
+function drawingInProgress() {
+  return sketchWidget?.isDrawing() || inkWidget?.isDrawing()
+}
+function persistDraft(key, record) {
+  write(key, record).catch(() => toast('本机草稿存储空间不足，请保持页面打开以同步到 Mac'))
+}
+function flushDrawingDrafts(force = false) {
+  clearTimeout(drawingSaveTimer)
+  drawingSaveTimer = undefined
+  if (!drawingDrafts.size) return
+  if (!force && drawingInProgress()) {
+    drawingSaveTimer = setTimeout(flushDrawingDrafts, 140)
+    return
+  }
+  for (const id of drawingDrafts) {
+    const record = docs.get(id)
+    if (record) persistDraft(prefix + id, record)
+  }
+  drawingDrafts.clear()
+}
+function queueSync() {
+  clearTimeout(syncTimer)
+  syncTimer = setTimeout(syncDocs, 400)
+}
+function save(id, value, { defer = false } = {}) {
+  const old = docs.get(id)
+  const record = { value, version: old?.version || 0, dirty: true, seq: (old?.seq || 0) + 1 }
+  docs.set(id, record)
+  if (defer) {
+    drawingDrafts.add(id)
+    drawingSaveTimer ??= setTimeout(flushDrawingDrafts, 140)
+  } else {
+    drawingDrafts.delete(id)
+    persistDraft(prefix + id, record)
+  }
+  $('save-state').textContent = '正在保存草稿…'
+  queueSync()
+}
+function syncDocs() {
+  if (!thread) return Promise.resolve()
+  if (drawingInProgress()) {
+    queueSync()
+    return Promise.resolve()
+  }
+  flushDrawingDrafts()
+  if (!syncing)
+    syncing = flushDocs().finally(() => {
+      syncing = null
+    })
+  return syncing
+}
+async function flushDocs() {
+  try {
+    for (const [id, start] of docs) {
+      if (!start.dirty) continue
+      try {
+        const out = await request('docs', { id, value: start.value, version: start.version })
+        const latest = docs.get(id)
+        const next = { ...latest, version: out.version, dirty: latest.seq !== start.seq }
+        docs.set(id, next)
+        await write(prefix + id, next)
+      } catch (e) {
+        if (e.status !== 409) throw e
+        const fresh = (await request('docs?since=' + Math.max(0, start.version - 1))).find((r) => r.id === id)
+        if (!fresh) throw e
+        const latest = docs.get(id)
+        const row = { value: fresh.value, version: fresh.version, seq: 0, dirty: false }
+        forgetCreation(id)
+        docs.set(id, row)
+        renderNotes()
+        await write(prefix + id, row)
+        if (JSON.stringify(fresh.value) !== JSON.stringify(latest.value) && latest.value) {
+          if (latest.value.type === 'summary') {
+            const text = [fresh.value?.text, latest.value.text].filter(Boolean).join('\n\n')
+            save(id, { type: 'summary', text })
+            if (!$('summary-editor').hidden && id === summaryKey()) $('summary-text').value = text
+            toast('已合并两台设备编辑的总说明')
+            continue
+          }
+          const dup = uuid(),
+            v = latest.value
+          save(
+            dup,
+            v.type === 'note'
+              ? { ...v, id: dup, created: Date.now() }
+              : {
+                  id: dup,
+                  type: 'note',
+                  kind: 'normal',
+                  created: Date.now(),
+                  text: '另一设备同步时保留的草图',
+                  drawing: v.drawing,
+                  photos: [],
+                },
+          )
+          toast('检测到同时编辑，已另外保留本机草稿')
+        }
+      }
+    }
+    const updates = await request('docs?since=' + watermark)
+    // An arriving sync must not replace a canvas while a stroke is active.
+    if (drawingInProgress()) {
+      queueSync()
+      return
+    }
+    let changed = false
+    for (const v of updates) {
+      watermark = Math.max(watermark, v.version)
+      const rec = docs.get(v.id)
+      if (rec?.dirty || rec?.version === v.version) continue
+      const row = { version: v.version, value: v.value, dirty: false, seq: 0 }
+      forgetCreation(v.id)
+      docs.set(v.id, row)
+      await write(prefix + v.id, row)
+      changed = true
+      if (v.id === 'sketch' && page === 'sketch') mountSketch()
+      if (
+        v.id === summaryKey() &&
+        !$('summary-editor').hidden &&
+        document.activeElement !== $('summary-text')
+      )
+        $('summary-text').value = v.value?.text || ''
+    }
+    if (changed) {
+      renderNotes()
+      if (opened && !note(opened)) closeEditor()
+      else if (opened && document.activeElement !== $('comment')) renderEditor(false)
+    }
+    $('save-state').textContent = [...docs.values()].some((d) => d.dirty) ? '有草稿待同步' : '草稿已保存'
+  } catch (e) {
+    $('save-state').textContent = '草稿保存在此设备，等待同步'
+    if (e.status === 401) gate(e.message)
+  }
+}
+const conversation = createConversation($('reader'), {
+  onGestureChange: refreshHistory,
+  onMark: () => { redoStack.length = 0 },
+  onCreate: (anchor, rect, capture) => {
+    const n = {
+      type: 'note',
+      id: uuid(),
+      created: Date.now(),
+      kind: 'normal',
+      text: '',
+      photos: [],
+      anchor: capture ? { ...anchor, imageUnavailable: true } : anchor,
+    }
+    redoStack.length = 0
+    createdHere.push(n.id)
+    save(n.id, n)
+    renderNotes()
+    openEditor(n.id, rect)
+    if (matchMedia('(any-pointer: coarse)').matches) showTypingEntry(true)
+    if (capture) {
+      const task = capture.then((imageFields) => {
+        anchorImages.delete(n.id)
+        patchDraft(n.id, latest => ({
+          ...latest, anchor: { ...latest.anchor, imageUnavailable: false, ...imageFields }
+        }))
+        if (opened === n.id) renderAnchor(note(n.id))
+        if (imageFields.imageUnavailable) toast('当前区域未能生成截图，可在批注中添加参考图片')
+      })
+      anchorImages.set(n.id, task)
+      renderAnchor(n)
+    }
+    return () => focusDraftComment(n.id)
+  },
+  onOpen: (id, rect) => opened === id ? closeEditor() : openEditor(id, rect, true),
+})
+function annotationGroups() {
+  const all = notes()
+  const byId = new Map(all.map((n) => [n.id, n]))
+  const sent = new Set()
+  const history = [...jobs.values()]
+    .filter((j) => j.kind === 'batch' && j.status !== 'failed')
+    .sort((a, b) => (a.created || 0) - (b.created || 0))
+    .map((job, i) => {
+      const round = job.round === undefined ? i + 1 : job.round
+      const items = (job.refs || []).flatMap((id, offset) => {
+        sent.add(id)
+        const n = byId.get(id)
+        return n
+          ? [{ ...n, index: offset + 1, round, pinLabel: round ? round + '.' + (offset + 1) : '待核' }]
+          : []
+      })
+      return { round, items, summary: job.summary }
+    })
+  const round = Math.max(0, ...history.map((g) => g.round)) + 1
+  const draft = all
+    .filter((n) => n.kind !== 'question' && !sent.has(n.id))
+    .map((n, i) => ({ ...n, index: i + 1, round }))
+  const questions = all
+    .filter((n) => n.kind === 'question')
+    .sort((a, b) => (a.questionAt || a.created) - (b.questionAt || b.created))
+    .map((n, i) => ({ ...n, index: i + 1, pinLabel: '问 ' + (i + 1) }))
+  return { history, draft, round, questions }
+}
+function related(n) {
+  return [...jobs.values()]
+    .filter((j) => j.refs?.includes(n.id))
+    .sort((a, b) => (b.created || 0) - (a.created || 0))[0]
+}
+function sealed(n) {
+  const job = related(n)
+  return job && job.status !== 'failed'
+}
+function label(n) {
+  const j = related(n)
+  if (!j) return n.kind === 'question' ? '待提问' : '草稿'
+  if (j.status === 'failed') return '发送失败'
+  if (j.status === 'uncertain') return '待核对'
+  if (j.status === 'done')
+    return n.kind === 'question' ? '已回答' : j.result?.status === 'queued' ? '已入队' : '已送达'
+  return n.kind === 'question' ? '正在提问' : '提交中'
+}
+function renderNotes() {
+  const { history, draft, round, questions } = annotationGroups()
+  if (editingSummaryRound !== null && editingSummaryRound !== round) closeSummary()
+  const hasSummary = !!summaryText(round).trim()
+  $('round-summary').classList.toggle('has-summary', hasSummary)
+  const all = [...history.flatMap((g) => g.items), ...draft, ...questions]
+  conversation.setNotes(all.filter((n) => n.anchor))
+  $('note-count').textContent = all.length
+  const list = $('note-list')
+  list.replaceChildren()
+  function addItem(n, into) {
+    const btn = document.createElement('button')
+    btn.className = 'railitem'
+    btn.textContent =
+      (n.kind === 'question' ? '问 ' : '') +
+      n.index +
+      '　' +
+      (n.anchor?.quote || n.text || '草图').slice(0, 35)
+    btn.title = label(n)
+    btn.onclick = () => {
+      if (n.anchor) {
+        setPage('read')
+        conversation.scrollToMessage(n.anchor.messageId)
+      }
+      hideRail()
+      openEditor(n.id, null, true)
+    }
+    into.append(btn)
+  }
+  function group(heading, entries, kind, summary) {
+    const section = document.createElement('div')
+    section.className = 'note-group ' + kind
+    const title = document.createElement('h4')
+    title.textContent = heading
+    section.append(title)
+    if (summary) {
+      const details = document.createElement('details')
+      const toggle = document.createElement('summary')
+      toggle.textContent = '总说明'
+      details.append(toggle, empty(summary))
+      section.append(details)
+    }
+    for (const n of entries) addItem(n, section)
+    list.append(section)
+  }
+  group('第 ' + round + ' 轮 · 待发', draft, 'draft-group', '')
+  if (!draft.length) list.lastChild.append(empty('尚无普通批注'))
+  for (const g of [...history].reverse())
+    group(g.round ? '第 ' + g.round + ' 轮' : '发送记录待核对', g.items, 'history-group', g.summary)
+  if (questions.length) group('问题', questions, 'question-group', '')
+  refreshSend()
+}
+function empty(s) {
+  const el = document.createElement('p')
+  el.className = 'empty'
+  el.textContent = s
+  return el
+}
+function pending() {
+  return annotationGroups().draft
+}
+function summaryKey(round = annotationGroups().round) {
+  return 'summary-round-' + round
+}
+function summaryText(round) {
+  return docs.get(summaryKey(round))?.value?.text || ''
+}
+function openSummary() {
+  closeEditor()
+  editingSummaryRound = annotationGroups().round
+  $('summary-title').textContent = '第 ' + editingSummaryRound + ' 轮 · 总说明'
+  $('summary-text').value = summaryText(editingSummaryRound)
+  $('summary-editor').hidden = false
+  $('round-summary').setAttribute('aria-expanded', 'true')
+  $('summary-text').focus({ preventScroll: true })
+}
+function closeSummary() {
+  if (document.activeElement === $('summary-text')) $('summary-text').blur()
+  editingSummaryRound = null
+  $('summary-editor').hidden = true
+  $('round-summary').setAttribute('aria-expanded', 'false')
+}
+function refreshSend() {
+  refreshHistory()
+  const count = pending().length
+  $('send-main').textContent = count ? '发送批注 (' + count + ')' : '发送批注'
+  $('send-main').disabled = mode || !count || busy
+}
+function updateNote(change) {
+  if (!opened) return
+  const n = note(opened)
+  if (!n || sealed(n)) return
+  if (change.kind === 'question' && n.kind !== 'question') change.questionAt = Date.now()
+  save(n.id, { ...n, ...change }, { defer: 'drawing' in change })
+  // Typing and ink updates do not move the arrow or its numbered pin.
+  if ('kind' in change || (!n.anchor && 'text' in change)) renderNotes()
+}
+function setMode(value) {
+  mode = value
+  conversation.setMode(mode)
+  $('mode').setAttribute('aria-pressed', String(mode))
+  $('mode').textContent = mode ? '✓ 结束批注' : '✎ 批注模式'
+  $('gesture-help').hidden = !mode || page !== 'read'
+  $('mode-label').textContent = mode ? '批注中' : '阅读'
+  refreshSend()
+}
+function setPage(p) {
+  page = p
+  closeEditor()
+  closeSummary()
+  if (p !== 'sketch') sketchExpansion.close()
+  hideRail()
+  $('reader').hidden = p !== 'read'
+  $('sketch').hidden = p !== 'sketch'
+  $('mode').hidden = p !== 'read'
+  $('send-main').hidden = p !== 'read'
+  $('round-summary').hidden = p !== 'read'
+  $('read-tab').setAttribute('aria-pressed', p === 'read')
+  $('sketch-tab').setAttribute('aria-pressed', p === 'sketch')
+  $('view-label').textContent = p === 'read' ? '对话' : '草图'
+  $('mode-label').hidden = p !== 'read'
+  $('gesture-help').hidden = !mode || p !== 'read'
+  refreshHistory()
+  if (p === 'sketch' && !sketchWidget) mountSketch()
+  localStorage.setItem(localKey('page'), p)
+}
+function mountSketch() {
+  sketchWidget?.destroy()
+  sketchWidget = createDrawing($('sketch-drawing'), {
+    value: docs.get('sketch')?.value?.drawing,
+    onChange: (drawing) => save('sketch', { type: 'sketch', drawing }, { defer: true }),
+  })
+}
+function showTypingEntry(show) {
+  $('start-typing').hidden = !show
+  $('comment').hidden = show
+  document.querySelector('.editor-compose label').htmlFor = show ? 'start-typing' : 'comment'
+}
+function focusDraftComment(id) {
+  const comment = $('comment')
+  if (opened !== id || comment.readOnly) return
+  // Like Summary, reveal and focus the textarea synchronously in the
+  // trusted button click. The first Pencil tap never targets a text field.
+  showTypingEntry(false)
+  comment.focus({ preventScroll: true })
+}
+function openEditor(id, rect, focusComment = false) {
+  const n = note(id)
+  if (!n) return
+  closeEditor()
+  closeSummary()
+  opened = id
+  editRect = rect
+  inkShown = !!hasDrawing(n.drawing)
+  full = false
+  $('expand').textContent = '展开整页'
+  $('editor').hidden = false
+  renderEditor(true)
+  positionEditor()
+  if (focusComment) focusDraftComment(id)
+}
+function closeEditor() {
+  if (document.activeElement === $('comment')) $('comment').blur()
+  if (opened && drawingDrafts.has(opened)) flushDrawingDrafts(true)
+  opened = null
+  inkWidget?.destroy()
+  inkWidget = null
+  $('editor').hidden = true
+  showTypingEntry(false)
+  $('editor').classList.remove('full')
+  refreshHistory()
+}
+// Observe taps without an overlay: scrolling, Pencil strokes and pin clicks
+// must still reach the conversation. Only close the panel open at press time.
+let outsideTap = null
+document.addEventListener('pointerdown', e => {
+  outsideTap = null
+  if ((!opened && editingSummaryRound === null) || !e.isPrimary || e.button !== 0 || drawingInProgress()) return
+  // Leave the panel's own toggle to its click handler so it doesn't reopen.
+  if (e.target.closest(opened ? '#editor, .pd-note-pin' : '#summary-editor, #round-summary')) return
+  outsideTap = { id: e.pointerId, note: opened, round: editingSummaryRound, x: e.clientX, y: e.clientY }
+}, true)
+function beyondTap(e) {
+  return Math.hypot(e.clientX - outsideTap.x, e.clientY - outsideTap.y) > 8
+}
+document.addEventListener('pointermove', e => {
+  if (outsideTap?.id === e.pointerId && beyondTap(e)) outsideTap = null
+}, true)
+document.addEventListener('pointercancel', e => {
+  if (outsideTap?.id === e.pointerId) outsideTap = null
+}, true)
+document.addEventListener('pointerup', e => {
+  if (outsideTap?.id !== e.pointerId) return
+  const dismiss = outsideTap.note === opened && outsideTap.round === editingSummaryRound &&
+    !beyondTap(e) && !$(opened ? 'editor' : 'summary-editor').contains(e.target)
+  outsideTap = null
+  if (!dismiss) return
+  if (opened) closeEditor()
+  else closeSummary()
+}, true)
+function positionEditor() {
+  if (!opened) return
+  const editor = $('editor')
+  // Keep the input above the keyboard before focus, with no dependence on
+  // the visual viewport's transient offsets or keyboard dismissal events.
+  const touch = matchMedia('(any-pointer: coarse)').matches
+  editor.classList.toggle('touch-editor', touch)
+  if (touch || full) {
+    editor.style.removeProperty('left')
+    editor.style.removeProperty('top')
+    return
+  }
+  const host = $('workbench').getBoundingClientRect()
+  const w = editor.offsetWidth,
+    h = editor.offsetHeight
+  const left = editRect
+    ? editRect.right - host.left + w + 12 < host.width
+      ? editRect.right - host.left + 9
+      : editRect.left - host.left - w - 9
+    : host.width - w - 22
+  const y = editRect ? editRect.top - host.top : 84
+  editor.style.left = Math.max(8, Math.min(host.width - w - 8, left)) + 'px'
+  editor.style.top = Math.max(8, Math.min(host.height - h - 8, y)) + 'px'
+}
+function describeAnchor(n) {
+  return n.anchor?.quote || (n.anchor ? '圈选的区域' : '草图')
+}
+function renderAnchor(n, reset = false) {
+  const capturing = anchorImages.has(n.id)
+  const detail = capturing
+    ? '（正在截取圈选区域…）'
+    : n.anchor?.imageUnavailable
+      ? '（局部截图不可用，可附参考图）'
+      : ''
+  $('quote').textContent = describeAnchor(n) + detail
+  const preview = $('anchor-preview')
+  const image = preview.querySelector('img')
+  preview.hidden = !n.anchor?.image
+  if (reset) preview.open = false
+  if (n.anchor?.image && image.src !== n.anchor.image) image.src = n.anchor.image
+  if (!n.anchor?.image) image.removeAttribute('src')
+}
+function renderEditor(recreate) {
+  const n = note(opened)
+  if (!n) return
+  const locked = !!sealed(n),
+    q = n.kind === 'question',
+    job = related(n)
+  const groups = annotationGroups()
+  const displayed = (
+    q ? groups.questions : [...groups.draft, ...groups.history.flatMap((g) => g.items)]
+  ).find((entry) => entry.id === n.id)
+  $('editor-number').textContent = displayed
+    ? q || !displayed.round
+      ? displayed.pinLabel
+      : '第 ' + displayed.round + ' 轮 · ' + displayed.index
+    : ''
+  $('editor').classList.toggle('question-editor', q)
+  $('editor-title').textContent = q ? '问题批注' : '普通批注'
+  renderAnchor(n, recreate)
+  $('normal-kind').setAttribute('aria-pressed', !q)
+  $('question-kind').setAttribute('aria-pressed', q)
+  $('normal-kind').disabled = locked
+  $('question-kind').disabled = locked
+  $('editor-status').textContent = label(n)
+  if ($('comment').value !== n.text) $('comment').value = n.text || ''
+  $('comment').readOnly = locked
+  if ((locked || n.text) && !$('start-typing').hidden) showTypingEntry(false)
+  $('photo-label').hidden = locked
+  $('delete-note').hidden = locked
+  $('toggle-ink').hidden = locked && !n.drawing
+  $('toggle-ink').setAttribute('aria-pressed', inkShown)
+  $('photo-strip').replaceChildren()
+  for (const [i, src] of (n.photos || []).entries()) {
+    const item = document.createElement('div')
+    item.className = 'thumb'
+    const img = new Image()
+    img.src = src
+    img.alt = '引用图片 ' + (i + 1)
+    item.append(img)
+    if (!locked) {
+      const del = document.createElement('button')
+      del.textContent = '×'
+      del.setAttribute('aria-label', '移除图片')
+      del.onclick = () => {
+        updateNote({ photos: note(opened).photos.filter((_, j) => i !== j) })
+        renderEditor(false)
+      }
+      item.append(del)
+    }
+    $('photo-strip').append(item)
+  }
+  if (recreate) {
+    inkWidget?.destroy()
+    inkWidget = null
+    $('note-ink').replaceChildren()
+  }
+  $('note-ink').hidden = !inkShown
+  if (inkShown && !locked && !inkWidget)
+    inkWidget = createDrawing($('note-ink'), {
+      value: n.drawing,
+      onChange: (drawing) => updateNote({ drawing }),
+    })
+  if (inkShown && locked && recreate && hasDrawing(n.drawing)) {
+    const img = new Image()
+    img.alt = '附带的手绘'
+    img.style.width = '100%'
+    $('note-ink').append(img)
+    drawingPNG(n.drawing)
+      .then((url) => (img.src = url))
+      .catch(() => {})
+  }
+  $('answer-area').hidden = !job || (!q && !['failed', 'uncertain'].includes(job.status))
+  $('answer-area').querySelector('h3').textContent = q
+    ? job?.result?.mode === 'fork'
+      ? '关联分支的回答'
+      : '侧边回答'
+    : '提交回执'
+  $('answer-text').textContent =
+    job?.result?.answer ||
+    job?.result?.error ||
+    (job?.status === 'uncertain'
+      ? 'Mac 服务曾中断，请先核对 Codex 对话中的投递情况。'
+      : '已发出问题，回答会保存在这条批注中。')
+  $('answer-text').classList.toggle('pd-message-body', !!job?.result?.answer)
+  if (job?.result?.answer) renderMessageBody($('answer-text'), { text: job.result.answer })
+  $('editor-done').textContent = q && !locked ? '提问' : '收起并保存'
+  if (locked) $('editor-done').textContent = '收起'
+  $('editor-done').disabled = busy
+  refreshHistory()
+}
+function hideRail() {
+  $('rail').classList.remove('open')
+  $('rail-shade').hidden = true
+}
+function showMainReview() {
+  const { draft: all, round } = annotationGroups()
+  if (!all.length) return
+  closeSummary()
+  const summary = summaryText(round).trim()
+  reviewedBatch = { notes: all, round, summary }
+  $('review-title').textContent = '发送第 ' + round + ' 轮批注'
+  $('review-summary').hidden = !summary
+  $('review-summary').textContent = summary
+  $('review-list').replaceChildren()
+  for (const n of all) {
+    const el = document.createElement('div')
+    el.className = 'review-item'
+    const title = document.createElement('strong')
+    title.textContent = '#' + n.index + '　' + describeAnchor(n).slice(0, 75)
+    const detail = document.createElement('small')
+    detail.textContent =
+      (n.text || '附带圈画或草图') + (n.photos?.length ? ' · ' + n.photos.length + ' 张图' : '')
+    el.append(title, detail)
+    if (n.anchor?.image || n.photos?.length || hasDrawing(n.drawing)) {
+      const media = document.createElement('details')
+      const summary = document.createElement('summary')
+      summary.textContent = '预览随附图像'
+      media.append(summary)
+      media.addEventListener('toggle', async () => {
+        if (!media.open || media.childElementCount > 1) return
+        try {
+          const { images } = await toPayload(n)
+          for (const src of images) {
+            const img = new Image()
+            img.alt = '批注随附图像'
+            img.src = src
+            media.append(img)
+          }
+        } catch {
+          toast('图像预览失败，请重新打开批注检查')
+        }
+      })
+      el.append(media)
+    }
+    $('review-list').append(el)
+  }
+  $('review').showModal()
+}
+async function toPayload(n) {
+  await anchorImages.get(n.id)
+  const a = note(n.id)?.anchor || n.anchor || {},
+    images = []
+  if (a.image) images.push(a.image)
+  if (hasDrawing(n.drawing)) images.push(await drawingPNG(n.drawing))
+  images.push(...(n.photos || []))
+  const quote = (a.quote || '').trim()
+  const source = messages.find((m) => m.id === a.messageId)?.text || ''
+  const before = a.affix?.before?.trim() || ''
+  const after = a.affix?.after?.trim() || ''
+  const repeated = !!quote && source.indexOf(quote) !== source.lastIndexOf(quote)
+  const context =
+    a.reference === 'text' && quote && (quote.length <= 12 || repeated)
+      ? [before.slice(-45), '「' + quote.slice(0, 70) + '」', after.slice(0, 45)].filter(Boolean).join(' ')
+      : ''
+  return {
+    id: n.id,
+    messageId: a.messageId || '',
+    quote,
+    ...(context && (before || after) ? { context, contextNeeded: true } : {}),
+    text: n.text || '',
+    index: n.index,
+    images,
+  }
+}
+async function sendNotes(kind, batch, meta = {}) {
+  if (busy || !batch.length) return
+  busy = true
+  refreshSend()
+  $('editor-done').disabled = true
+  $('confirm-review').disabled = true
+  try {
+    await syncDocs()
+    const refs = batch.map((n) => n.id)
+    const key = kind + ':' + refs.join('|')
+    let saved = await read(localKey('outbox:' + key))
+    const payload = await Promise.all(batch.map(toPayload))
+    if (
+      saved &&
+      (JSON.stringify(saved.notes) !== JSON.stringify(payload) ||
+        saved.round !== meta.round ||
+        (saved.summary || '') !== (meta.summary || ''))
+    ) {
+      const existing = (await request('jobs')).find((job) => job.id === saved.id)
+      if (existing && existing.status !== 'failed') {
+        jobs.set(existing.id, existing)
+        await write(localKey('outbox:' + key), null)
+        throw new Error('上次发送已受理，保留原回执。')
+      }
+      saved = null
+    }
+    if (!saved) {
+      saved = { id: uuid(), kind, notes: payload, ...meta }
+      await write(localKey('outbox:' + key), saved)
+    }
+    const receipt = await request('jobs', saved)
+    jobs.set(receipt.id, { ...receipt, created: receipt.created || Date.now() / 1000 })
+    if (kind === 'batch') redoStack.length = 0
+    await write(localKey('outbox:' + key), null)
+    if ($('review').open) $('review').close()
+    toast(kind === 'question' ? '已提交问题，回答将回到这里' : '已提交，正在向主对话投递')
+    if (opened) renderEditor(true)
+    await pollJobs()
+  } catch (e) {
+    if (e.status === 409) {
+      $('review').close()
+      await pollJobs().catch(() => {})
+    }
+    toast(e.message || '投递未确认，重新点击可查询同一回执')
+  } finally {
+    busy = false
+    refreshSend()
+    $('confirm-review').disabled = false
+    if (opened) renderEditor(false)
+    renderNotes()
+  }
+}
+async function pollJobs() {
+  const result = await request('jobs')
+  const before = opened ? JSON.stringify(related(note(opened) || {})) : ''
+  let changed = false
+  for (const j of result) {
+    if (JSON.stringify(jobs.get(j.id)) !== JSON.stringify(j)) changed = true
+    jobs.set(j.id, j)
+  }
+  if (changed) {
+    write(localKey('jobs'), [...jobs.values()]).catch(() => {})
+    renderNotes()
+    if (opened && before !== JSON.stringify(related(note(opened) || {}))) renderEditor(true)
+  }
+}
+function present(data) {
+  messages = data.messages || []
+  const title = data.title || '当前 Codex 会话'
+  $('thread-title').textContent = title
+  conversation.setMessages(messages)
+  const list = $('outline')
+  list.replaceChildren()
+  const userMessages = messages.filter((m) => m.role === 'user')
+  for (const m of userMessages.slice(-12)) {
+    const btn = document.createElement('button')
+    btn.className = 'railitem'
+    btn.textContent = (m.text?.split('# My request:').at(-1) || '图片')
+      .replace(/^#+\s*/, '')
+      .trim()
+      .slice(0, 80)
+    btn.onclick = () => {
+      setPage('read')
+      conversation.scrollToMessage(m.id)
+    }
+    list.append(btn)
+  }
+  if (!userMessages.length) list.append(empty('等待对话内容'))
+  if (firstPaint && messages.length) {
+    firstPaint = false
+    let view
+    try {
+      view = JSON.parse(localStorage.getItem(localKey('view')) || 'null')
+    } catch {}
+    const id = (messages.filter((m) => m.role === 'assistant').at(-1) || messages.at(-1)).id
+    const locate = () => (view ? conversation.restoreView(view) : conversation.scrollToMessage(id))
+    locate()
+    // Initial image decode changes the height of older messages. Keep the chosen
+    // message in place until the reader starts interacting with the page.
+    const reader = $('reader'),
+      guard = new AbortController()
+    let touched = false
+    const stop = () => {
+      touched = true
+      guard.abort()
+    }
+    for (const t of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
+      reader.addEventListener(t, stop, { once: true, passive: true, signal: guard.signal })
+    const imgs = [...reader.querySelectorAll('img')].filter((im) => !im.complete)
+    const stable = () => {
+      if (!touched && page === 'read') locate()
+    }
+    for (const im of imgs) im.addEventListener('load', stable, { once: true, signal: guard.signal })
+    Promise.race([
+      Promise.allSettled([document.fonts.ready, ...imgs.map((im) => im.decode())]),
+      new Promise((r) => setTimeout(r, 1600)),
+    ]).then(() => {
+      requestAnimationFrame(() => {
+        stable()
+        guard.abort()
+      })
+    })
+  }
+}
+async function history() {
+  const res = await fetch('/api/history', {
+    cache: 'no-store',
+    headers: historyTag ? { 'If-None-Match': historyTag } : {},
+  })
+  if (res.status === 304) return
+  const data = await res.json()
+  if (!res.ok) {
+    const e = new Error(data.error || '无法读取对话')
+    e.status = res.status
+    throw e
+  }
+  const tag = res.headers.get('ETag')
+  if (tag !== historyTag || !messages.length) {
+    historyTag = tag
+    present(data)
+    write(localKey('history'), { tag, data }).catch(() => {})
+  }
+}
+async function poll() {
+  if (polling || document.hidden) return
+  polling = true
+  try {
+    await Promise.all([history(), pollJobs(), syncDocs()])
+    connection(true)
+    $('gate').hidden = true
+  } catch (e) {
+    connection(false)
+    if (e.status === 401) gate(e.message)
+    else if (!messages.length) {
+      $('gate').hidden = false
+      $('gate-info').textContent = '读取对话时遇到问题：' + e.message
+    }
+  } finally {
+    polling = false
+  }
+}
+async function start() {
+  try {
+    const params = new URLSearchParams(location.hash.slice(1))
+    if (params.has('pair')) {
+      const code = params.get('pair')
+      window.history.replaceState(null, '', location.pathname)
+      try {
+        await request('pair', { code })
+      } catch (e) {
+        if (!(await request('session').catch(() => null))) throw e
+      }
+    }
+    let live
+    try {
+      live = await request('session')
+    } catch (e) {
+      if (e.status === 401) throw e
+      const old = localStorage.getItem('pencil.lastThread')
+      if (!old) throw e
+      live = { threadId: old }
+    }
+    thread = live.threadId
+    prefix = 'doc:' + thread + ':'
+    localStorage.setItem('pencil.lastThread', thread)
+    for (const [id, r] of await entries(prefix)) docs.set(id, r)
+    for (const j of (await read(localKey('jobs'))) || []) jobs.set(j.id, j)
+    const data = await read(localKey('history'))
+    if (data) {
+      historyTag = data.tag
+      present(data.data)
+    }
+    renderNotes()
+    initial = false
+    setPage(localStorage.getItem(localKey('page')) === 'sketch' ? 'sketch' : 'read')
+    setMode(false)
+    await poll()
+    pollTimer = setInterval(poll, 4500)
+  } catch (e) {
+    gate(e.message || '请扫描 Mac 上的配对二维码')
+  }
+}
+function resizeImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(),
+      url = URL.createObjectURL(file)
+    img.onload = () => {
+      try {
+        const s = Math.min(1, 1800 / Math.max(img.width, img.height))
+        const c = document.createElement('canvas')
+        c.width = Math.max(1, Math.round(img.width * s))
+        c.height = Math.max(1, Math.round(img.height * s))
+        const ctx = c.getContext('2d')
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, c.width, c.height)
+        ctx.drawImage(img, 0, 0, c.width, c.height)
+        resolve(c.toDataURL('image/jpeg', 0.85))
+      } catch (e) {
+        reject(e)
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      reject(new Error('此图片格式无法打开'))
+    }
+    img.src = url
+  })
+}
+$('read-tab').onclick = () => setPage('read')
+$('sketch-tab').onclick = () => setPage('sketch')
+$('mode').onclick = () => {
+  setMode(!mode)
+  if (!mode) closeEditor()
+}
+$('round-summary').onclick = () => (editingSummaryRound === null ? openSummary() : closeSummary())
+$('close-summary').onclick = closeSummary
+$('summary-text').oninput = () => {
+  if (editingSummaryRound === null) return
+  const text = $('summary-text').value
+  save(summaryKey(editingSummaryRound), { type: 'summary', text })
+  $('round-summary').classList.toggle('has-summary', !!text.trim())
+}
+$('summary-editor').onkeydown = (e) => {
+  if (e.key === 'Escape') closeSummary()
+}
+$('send-main').onclick = showMainReview
+$('cancel-review').onclick = () => $('review').close()
+$('confirm-review').onclick = () => {
+  if (!reviewedBatch) return
+  const { notes, round, summary } = reviewedBatch
+  sendNotes('batch', notes, { round, summary })
+}
+$('expand').onclick = () => {
+  full = !full
+  $('editor').classList.toggle('full', full)
+  $('expand').textContent = full ? '恢复浮窗' : '展开整页'
+  positionEditor()
+}
+$('fold').onclick = closeEditor
+$('undo-annotation').onclick = $('undo-open').onclick = undoAnnotation
+$('redo-annotation').onclick = redoAnnotation
+$('start-typing').onclick = () => focusDraftComment(opened)
+$('comment').oninput = () => updateNote({ text: $('comment').value })
+for (const [id, kind] of [
+  ['normal-kind', 'normal'],
+  ['question-kind', 'question'],
+])
+  $(id).onclick = () => {
+    updateNote({ kind })
+    renderEditor(false)
+  }
+$('toggle-ink').onclick = () => {
+  inkShown = !inkShown
+  renderEditor(true)
+  positionEditor()
+}
+$('photos').onchange = async (e) => {
+  const id = opened,
+    n = note(id)
+  if (!n) return
+  try {
+    const files = [...e.target.files]
+    if ((n.photos?.length || 0) + files.length > 8) throw new Error('每条批注最多可引用 8 张图片')
+    const added = await Promise.all(files.map(resizeImage))
+    patchDraft(id, latest => ({ ...latest, photos: [...(latest.photos || []), ...added] }))
+    if (opened === id) renderEditor(false)
+  } catch (err) {
+    toast(err.message)
+  }
+  e.target.value = ''
+}
+$('editor-done').onclick = () => {
+  const n = note(opened)
+  if (n?.kind === 'question' && !sealed(n)) {
+    const indexed = annotationGroups().questions.find((q) => q.id === n.id)
+    sendNotes('question', indexed ? [indexed] : [n])
+  } else closeEditor()
+}
+$('delete-note').onclick = () => {
+  const n = note(opened)
+  if (n && !sealed(n) && confirm('删除这条批注？')) {
+    forgetCreation(n.id)
+    save(n.id, null)
+    closeEditor()
+    renderNotes()
+  }
+}
+$('attach-sketch').onclick = () => {
+  const drawing = sketchWidget?.value()
+  if (!hasDrawing(drawing)) {
+    toast('请先画一笔或选择背景图片')
+    return
+  }
+  const id = uuid()
+  save(id, {
+    id,
+    type: 'note',
+    kind: 'normal',
+    created: Date.now(),
+    text: '',
+    photos: [],
+    drawing,
+  })
+  setPage('read')
+  setMode(false)
+  renderNotes()
+  openEditor(id, null)
+}
+$('menu').onclick = () => {
+  $('rail').classList.add('open')
+  $('rail-shade').hidden = false
+}
+$('close-rail').onclick = hideRail
+$('rail-shade').onclick = hideRail
+let scrollTimer
+function keepView() {
+  if (!initial && page === 'read' && messages.length) {
+    const v = conversation.captureView()
+    if (v) localStorage.setItem(localKey('view'), JSON.stringify(v))
+  }
+}
+$('reader').addEventListener(
+  'scroll',
+  () => {
+    clearTimeout(scrollTimer)
+    scrollTimer = setTimeout(keepView, 170)
+  },
+  { passive: true },
+)
+window.addEventListener('pagehide', () => {
+  keepView()
+  flushDrawingDrafts(true)
+})
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    keepView()
+    flushDrawingDrafts(true)
+  } else if (thread) poll()
+})
+window.addEventListener('online', () => {
+  if (thread) poll()
+})
+window.addEventListener('resize', positionEditor)
+$('editor').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.stopPropagation()
+    closeEditor()
+  }
+})
+start()

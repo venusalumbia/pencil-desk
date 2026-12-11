@@ -1,0 +1,130 @@
+.dw {
+  --dw-green: #19594e;
+  --dw-border: #d8ded5;
+  --dw-ink: #214c46;
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  color: #23443d;
+  font-family: inherit;
+}
+.dw *, .dw *::before, .dw *::after { box-sizing: border-box; }
+.dw [hidden] { display: none !important; }
+.dw-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 5px;
+  background: #f6f7f1;
+  border: 1px solid var(--dw-border);
+  border-radius: 13px 13px 0 0;
+}
+.dw button {
+  appearance: none;
+  font: inherit;
+  line-height: 1.1;
+  box-shadow: none;
+  cursor: pointer;
+}
+.dw .dw-tool {
+  display: inline-flex;
+  min-width: 40px;
+  height: 39px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #475a51;
+  font-size: 12px;
+  font-weight: 550;
+}
+.dw-tool svg { display: block; flex: 0 0 20px; width: 20px; height: 20px; }
+.dw .dw-tool[aria-pressed="true"] { color: #fff; background: var(--dw-green); }
+.dw .dw-tool[data-tool="undo"] { margin-inline-start: 6px; }
+.dw .dw-tool:disabled { opacity: .34; cursor: default; }
+.dw .dw-fit { margin-inline-start: auto; }
+.dw :is(button, input, canvas):focus-visible { outline: 2px solid #368879; outline-offset: -2px; }
+@media (hover: hover) {
+  .dw .dw-tool:hover:enabled:not([aria-pressed="true"]), .dw .dw-option:hover { background: #e7eee4; }
+}
+.dw-paper {
+  overflow: hidden;
+  aspect-ratio: var(--dw-paper-ratio, 8 / 5);
+  position: relative;
+  width: 100%;
+  background: white;
+  border: 1px solid var(--dw-border);
+  border-top: 0;
+  border-radius: 0 0 13px 13px;
+}
+.dw-sheet { position: absolute; inset: 0; transform-origin: top left; }
+.dw-zoom {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 10px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: #23443deb;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.dw-background, .dw-committed, .dw-ink { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+.dw-background { object-fit: contain; pointer-events: none; user-select: none; }
+.dw-committed { pointer-events: none; }
+.dw-ink {
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.dw-cursor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  aspect-ratio: 1;
+  min-width: 5px;
+  border-radius: 50%;
+  border: 1px solid #345e50;
+  box-shadow: 0 0 0 1px #ffffffac;
+  pointer-events: none;
+}
+.dw-panel {
+  position: absolute;
+  z-index: 2;
+  top: 50px;
+  left: 7px;
+  max-width: calc(100% - 14px);
+  padding: 12px 14px;
+  display: grid;
+  gap: 9px;
+  border: 1px solid var(--dw-border);
+  border-radius: 12px;
+  background: #fffffa;
+  box-shadow: 0 7px 25px #18372b24;
+}
+.dw-setting { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.dw-label { margin-right: 4px; color: #56695c; font-size: 12px; }
+.dw .dw-option { padding: 7px 9px; border: 1px solid var(--dw-border); border-radius: 6px; font-size: 12px; background: white; color: #375247; }
+.dw .dw-option[aria-pressed="true"] { background: #e2efe5; border-color: #9bbca8; }
+.dw .dw-swatch { width: 26px; height: 26px; min-width: 0; padding: 0; border-radius: 50%; border: 3px solid #fffffa; background: var(--swatch); }
+.dw .dw-swatch[aria-pressed="true"] { outline: 1.5px solid var(--swatch); }
+.dw .dw-range { min-width: 40px; flex: 1; height: 24px; width: 100px; padding: 0; margin: 0; accent-color: var(--dw-green); }
+.dw-size { min-width: 22px; font-size: 12px; text-align: end; font-variant-numeric: tabular-nums; }
+.dw-feedback { padding: 7px 10px; font-size: 12px; color: #933e2e; background: #fff1ea; }
+@container (max-width: 420px) {
+  .dw .dw-tool { padding-inline: 7px; }
+  .dw-tool-name { display: none; }
+}
+@media (max-width: 520px) {
+  .dw .dw-tool { padding-inline: 6px; }
+  .dw-tool-name { display: none; }
+}

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>擘画师 · Pencil 连写自检</title>
+  <link rel="stylesheet" href="/drawing.css">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #243c32; background: #f6f7f2; font: 15px/1.5 system-ui, sans-serif; }
+    main { width: min(100%, 920px); margin: auto; padding: 12px; }
+    h1 { font-size: 22px; margin: 2px 0 5px; }
+    p { margin: 4px 0 8px; }
+    header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+    button { font: inherit; padding: 4px 11px; }
+    #counts { font-variant-numeric: tabular-nums; margin: 8px 0; }
+    .dw-stage .dw-paper { max-height: 66dvh; }
+    #board { margin-bottom: 8px; }
+  </style>
+  <script type="module" src="/pen-check.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Pencil 连写自检</h1>
+    <p>只用 Pencil 快速写十条互不相连的短线。若少了笔迹，可截图下方计数。切换拦截开关后可再测一遍。</p>
+    <header>
+      <label><input id="guard" type="checkbox" checked> 拦截系统触摸手势</label>
+      <button id="reset" type="button">清空测试</button>
+    </header>
+    <div id="counts"></div>
+    <div id="board"></div>
+  </main>
+</body>
+</html>

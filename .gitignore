@@ -1,0 +1,15 @@
+.DS_Store
+._*
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+.env
+.env.*
+*.db
+*.sqlite*
+*.log
+launcher.json
+launcher.lock
+launcher.new
+vendor/*.dist-info/

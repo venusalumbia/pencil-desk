@@ -1,0 +1,1130 @@
+import { marked } from './vendor/conversation/marked.esm.js'
+import DOMPurify from './vendor/conversation/purify.es.js'
+
+const NS = 'http://www.w3.org/2000/svg'
+const INK = '#ad5b38'
+const QUESTION_INK = '#2463b5'
+const tags =
+  'p br a strong b em i del s code pre blockquote ul ol li h1 h2 h3 h4 h5 h6 hr table thead tbody tr th td img'.split(
+    ' '
+  )
+const snip = (value, min, max) => Math.max(min, Math.min(max, value))
+const length = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+const svg = (tag, attrs = {}) => {
+  const el = document.createElementNS(NS, tag)
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value)
+  return el
+}
+function make(tag, cls) {
+  const el = document.createElement(tag)
+  el.className = cls
+  return el
+}
+function allowedUrl(value, image = false) {
+  if (!value) return false
+  if (image && /^data:image\/(png|jpeg|gif|webp|avif);base64,/i.test(value)) return true
+  try {
+    const url = new URL(value, location.href)
+    return (
+      ['http:', 'https:'].includes(url.protocol) ||
+      (!image && url.protocol === 'mailto:') ||
+      (image && url.protocol === 'blob:' && url.origin === location.origin)
+    )
+  } catch {
+    return false
+  }
+}
+function renderBody(el, message) {
+  const renderer = new marked.Renderer()
+  renderer.html = ({ text }) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const html = marked.parse(String(message.text || ''), { renderer, breaks: true, gfm: true })
+  const fragment = DOMPurify.sanitize(html, {
+    RETURN_DOM_FRAGMENT: true,
+    ALLOWED_TAGS: tags,
+    ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'start'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false
+  })
+  for (const a of fragment.querySelectorAll('a')) {
+    if (allowedUrl(a.getAttribute('href'))) {
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+    } else a.removeAttribute('href')
+  }
+  for (const img of fragment.querySelectorAll('img')) {
+    if (!allowedUrl(img.getAttribute('src'), true)) img.remove()
+  }
+  for (const table of fragment.querySelectorAll('table')) {
+    const scroll = make('div', 'pd-table')
+    table.replaceWith(scroll)
+    scroll.append(table)
+  }
+  for (const url of message.images || []) {
+    if (!allowedUrl(url, true)) continue
+    const img = document.createElement('img')
+    img.alt = '消息附图'
+    img.src = url
+    fragment.append(img)
+  }
+  for (const label of message.imagesUnavailable || []) {
+    const placeholder = make('p', 'pd-missing-image')
+    placeholder.textContent = label ? '图片暂缺 · ' + label : '图片暂缺'
+    fragment.append(placeholder)
+  }
+  el.replaceChildren(fragment)
+}
+function bounds(points) {
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity
+  for (const p of points) {
+    left = Math.min(left, p.x)
+    right = Math.max(right, p.x)
+    top = Math.min(top, p.y)
+    bottom = Math.max(bottom, p.y)
+  }
+  return { left, right, top, bottom, width: right - left, height: bottom - top }
+}
+function union(rects) {
+  return bounds(
+    rects.flatMap((r) => [
+      { x: r.left, y: r.top },
+      { x: r.right, y: r.bottom }
+    ])
+  )
+}
+function areaOverlap(a, b) {
+  return (
+    Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+    Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+  )
+}
+function inside(x, y, polygon) {
+  let hit = false
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i],
+      b = polygon[j]
+    if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) hit = !hit
+  }
+  return hit
+}
+function selected(rect, polygon) {
+  if (rect.width < 0.1 || rect.height < 0.1) return false
+  const x = (rect.left + rect.right) / 2,
+    y = (rect.top + rect.bottom) / 2
+  return (
+    inside(x, y, polygon) ||
+    (inside(x - rect.width * 0.23, y, polygon) && inside(x + rect.width * 0.23, y, polygon))
+  )
+}
+function textNodes(el) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const nodes = []
+  let pos = 0
+  while (walker.nextNode()) {
+    const node = walker.currentNode
+    nodes.push({ node, start: pos, end: pos + node.length })
+    pos += node.length
+  }
+  return nodes
+}
+function padBounds(box, pad) {
+  return bounds([
+    { x: box.left - pad, y: box.top - pad },
+    { x: box.right + pad, y: box.bottom + pad }
+  ])
+}
+
+function hitOpenMark(rect, points) {
+  if (!rect.width || !rect.height) return false
+  const mid = (rect.left + rect.right) / 2
+  const top = rect.top + rect.height * 0.18,
+    bottom = rect.bottom + Math.min(8, rect.height * 0.45)
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1],
+      b = points[i]
+    if (Math.abs(a.x - b.x) < 1) {
+      if (
+        Math.abs(mid - a.x) < rect.width * 0.45 &&
+        Math.min(a.y, b.y) <= bottom &&
+        Math.max(a.y, b.y) >= top
+      )
+        return true
+      continue
+    }
+    if (mid < Math.min(a.x, b.x) || mid > Math.max(a.x, b.x)) continue
+    const y = a.y + ((b.y - a.y) * (mid - a.x)) / (b.x - a.x)
+    if (y >= top && y <= bottom) return true
+  }
+  return false
+}
+function hitText(body, points, box, open) {
+  const spans = [],
+    rects = [],
+    lines = []
+  const r = document.createRange()
+  for (const { node, start: base } of textNodes(body)) {
+    r.selectNodeContents(node)
+    if (!areaOverlap(r.getBoundingClientRect(), box)) continue
+    let span = null
+    // Split long text ranges spatially before measuring individual glyphs.
+    function visit(a, b) {
+      if (a === b) return
+      r.setStart(node, a)
+      r.setEnd(node, b)
+      const rect = r.getBoundingClientRect()
+      if (!areaOverlap(rect, box)) return
+      if (b - a > 1) {
+        let mid = (a + b) >> 1
+        if (/[\uDC00-\uDFFF]/.test(node.data[mid])) mid++
+        if (mid < b) {
+          visit(a, mid)
+          visit(mid, b)
+          return
+        }
+      }
+      if (!(open ? hitOpenMark(rect, points) : selected(rect, points))) return
+      if (span && span.end === base + a) {
+        span.end = base + b
+        span.text += node.data.slice(a, b)
+      } else {
+        span = { start: base + a, end: base + b, text: node.data.slice(a, b) }
+        spans.push(span)
+      }
+      rects.push(rect)
+      const last = lines.at(-1)
+      if (!last || Math.abs(last.y - rect.bottom) > Math.max(3, rect.height * 0.32))
+        lines.push({ y: rect.bottom, text: node.data.slice(a, b) })
+      else last.text += node.data.slice(a, b)
+    }
+    visit(0, node.length)
+  }
+  return {
+    spans,
+    rects,
+    quote: lines
+      .map((l) => l.text.trim())
+      .filter(Boolean)
+      .join('\n')
+  }
+}
+function findTextShift(full, anchor, spans) {
+  const first = spans[0],
+    last = spans.at(-1)
+  if (!first?.text || !anchor.affix) return 0
+  const { before, after } = anchor.affix
+  if (
+    full.slice(first.start, first.end) === first.text &&
+    full.slice(Math.max(0, first.start - before.length), first.start) === before &&
+    full.slice(last.end, last.end + after.length) === after
+  )
+    return 0
+  let best = 0,
+    score = -1,
+    distance = Infinity
+  for (let at = full.indexOf(first.text); at >= 0; at = full.indexOf(first.text, at + first.text.length)) {
+    const shift = at - first.start
+    if (!spans.every((s) => full.slice(s.start + shift, s.end + shift) === s.text)) continue
+    let pre = 0,
+      post = 0
+    while (pre < before.length && full[at - pre - 1] === before[before.length - pre - 1]) pre++
+    while (post < after.length && full[last.end + shift + post] === after[post]) post++
+    if (pre + post > score || (pre + post === score && Math.abs(shift) < distance)) {
+      score = pre + post
+      best = shift
+      distance = Math.abs(shift)
+    }
+  }
+  return best
+}
+function spanRects(body, anchor) {
+  const positions = textNodes(body)
+  const full = body.textContent
+  let spans = anchor.spans || []
+  if (!spans.length && anchor.quote) {
+    const at = full.indexOf(anchor.quote)
+    if (at >= 0) spans = [{ start: at, end: at + anchor.quote.length, text: anchor.quote }]
+  }
+  const rects = []
+  const shift = findTextShift(full, anchor, spans)
+  for (const original of spans) {
+    const s = { start: original.start + shift, end: original.end + shift, text: original.text }
+    if (full.slice(s.start, s.end) !== s.text) continue
+    const range = document.createRange()
+    const a = positions.find((n) => n.end > s.start),
+      b = positions.find((n) => n.end >= s.end)
+    if (!a || !b) continue
+    range.setStart(a.node, s.start - a.start)
+    range.setEnd(b.node, s.end - b.start)
+    for (const rect of range.getClientRects()) if (rect.width && rect.height) rects.push(rect)
+  }
+  return rects
+}
+function rowBoxes(rects) {
+  const rows = []
+  for (const r of rects) {
+    const center = (r.top + r.bottom) / 2
+    const same = rows.find(
+      (row) => Math.abs(center - (row.top + row.bottom) / 2) < Math.min(row.height, r.height) * 0.42
+    )
+    if (same) Object.assign(same, union([same, r]))
+    else rows.push(union([r]))
+  }
+  return rows
+}
+function localPoints(points, rect) {
+  return points.map((p) => [
+    (p.x - rect.left) / Math.max(1, rect.width),
+    (p.y - rect.top) / Math.max(1, rect.height)
+  ])
+}
+function screenPoints(points, rect) {
+  return points.map(([x, y]) => ({ x: rect.left + x * rect.width, y: rect.top + y * rect.height }))
+}
+function path(points, origin, close = false) {
+  const coords = points.map((p) => (p.x - origin.left).toFixed(2) + ' ' + (p.y - origin.top).toFixed(2))
+  return coords.length ? 'M' + coords.join(' L') + (close ? ' Z' : '') : ''
+}
+function ellipse(rect) {
+  return Array.from({ length: 41 }, (_, i) => {
+    const a = (Math.PI * 2 * i) / 40
+    return {
+      x: (rect.left + rect.right) / 2 + Math.cos(a) * (rect.width / 2 + 5),
+      y: (rect.top + rect.bottom) / 2 + Math.sin(a) * (rect.height / 2 + 3)
+    }
+  })
+}
+function hitImage(body, points, box) {
+  const imgs = [...body.querySelectorAll('img')]
+  let best = null,
+    bestArea = 0
+  for (const [index, img] of imgs.entries()) {
+    const r = img.getBoundingClientRect()
+    const overlap = areaOverlap(box, r)
+    if (overlap <= bestArea) continue
+    const intersects =
+      points.some((p) => p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom) ||
+      inside((r.left + r.right) / 2, (r.top + r.bottom) / 2, points) ||
+      [
+        [r.left, r.top],
+        [r.right, r.top],
+        [r.left, r.bottom],
+        [r.right, r.bottom]
+      ].some(([x, y]) => inside(x, y, points))
+    if (intersects) {
+      best = { index, rect: r, img }
+      bestArea = overlap
+    }
+  }
+  return best
+}
+function getGeometry(body, anchor) {
+  const base = body.getBoundingClientRect(),
+    rects = spanRects(body, anchor)
+  const rows = rowBoxes(rects)
+  let reference = rects.length ? union(rects) : base
+  if (anchor.reference === 'image') {
+    const img = body.querySelectorAll('img')[anchor.imageIndex]
+    if (img) reference = img.getBoundingClientRect()
+  } else if (anchor.reference === 'body') reference = base
+  const ink = anchor.reference === 'text' && !rects.length ? anchor.fallbackInk : anchor.ink
+  const raw = ink?.length ? screenPoints(ink, reference) : ellipse(reference)
+  const reflow =
+    anchor.reference === 'text' &&
+    rows.length &&
+    (rows.length !== anchor.rows ||
+      (rows.length > 1 && Math.abs(reference.width - (anchor.sourceWidth || reference.width)) > 12))
+  const shapes = reflow
+    ? rows.map((row) =>
+        anchor.strokeKind === 'underline'
+          ? [
+              { x: row.left, y: row.bottom + 1 },
+              { x: row.right, y: row.bottom + 1 }
+            ]
+          : anchor.strokeKind === 'mark'
+            ? screenPoints(ink, row)
+            : ellipse(row)
+      )
+    : [raw]
+  for (const stroke of anchor.extraInk || []) {
+    if (reflow) for (const row of rows) shapes.push(screenPoints(stroke, row))
+    else shapes.push(screenPoints(stroke, reference))
+  }
+  const box = bounds(shapes.flat())
+  const end = anchor.leader?.at(-1) || [24, 0]
+  const anchorPoint = { x: box.right, y: (box.top + box.bottom) / 2 }
+  const leader = (anchor.leader || [[0, 0], end]).map(([dx, dy]) => ({
+    x: anchorPoint.x + dx,
+    y: anchorPoint.y + dy
+  }))
+  return { shapes, box, reference, leader, endpoint: leader.at(-1) }
+}
+function leaderPoints(trajectory, box) {
+  const base = { x: box.right, y: (box.top + box.bottom) / 2 }
+  return trajectory.map((p) => [p.x - base.x, p.y - base.y])
+}
+function readableQuote(anchor, image) {
+  if (anchor.quote) return anchor.quote
+  return image?.img.alt || (image ? '图片选区' : '手绘选区')
+}
+function shrinkPoints(points, max = 220) {
+  if (points.length <= max) return points
+  return Array.from({ length: max }, (_, i) => points[Math.round((i * (points.length - 1)) / (max - 1))])
+}
+// Recognize a single continuous loop with an outgoing tail, or a separate loop.
+function splitGesture(points) {
+  const first = points[0]
+  let area = 0,
+    travel = 0,
+    nearest = null,
+    entered = false
+  const all = bounds(points)
+  const tolerance = snip(Math.min(all.width, all.height) * 0.38, 6, 17)
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1],
+      b = points[i]
+    travel += length(a, b)
+    area += (a.x - first.x) * (b.y - first.y) - (a.y - first.y) * (b.x - first.x)
+    const dist = length(first, b)
+    if (travel < 26 || Math.abs(area) < 70) continue
+    if (dist <= tolerance) {
+      entered = true
+      if (!nearest || dist < nearest.dist) nearest = { i, dist }
+    } else if (entered && dist > tolerance * 1.5) break
+  }
+  if (nearest && nearest.i < points.length - 2 && length(points.at(-1), points[nearest.i]) >= 20) {
+    return { loop: points.slice(0, nearest.i + 1), tail: points.slice(nearest.i) }
+  }
+  return { loop: points, tail: null }
+}
+function paintInk(ctx, shapes, leader, color = INK) {
+  ctx.strokeStyle = color
+  ctx.lineWidth = 1.7
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  for (const points of [...shapes, ...(leader ? [leader] : [])]) {
+    ctx.beginPath()
+    points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
+    ctx.stroke()
+  }
+}
+async function snapshot(body, shapes, box, image, existing) {
+  const base = body.getBoundingClientRect()
+  const left = Math.floor(box.left) - 12,
+    top = Math.floor(box.top) - 12
+  const right = Math.ceil(box.right) + 12,
+    bottom = Math.ceil(box.bottom) + 12
+  const width = right - left,
+    height = bottom - top
+  if (width < 1 || height < 1) return null
+  const scale = Math.min(2, 900 / Math.max(width, height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.ceil(width * scale)
+  canvas.height = Math.ceil(height * scale)
+  const ctx = canvas.getContext('2d')
+  ctx.scale(scale, scale)
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, width, height)
+  // An opaque cross-origin picture cannot be copied into a readable canvas.
+  // First try a CORS-enabled copy. If the host declines, preserve the URL in
+  // the anchor and report the missing capture rather than returning white pixels.
+  let source = image?.img
+  if (source) {
+    if (!source.complete || !source.naturalWidth) return null
+    const url = new URL(source.currentSrc || source.src, location.href)
+    if (/^https?:$/.test(url.protocol) && url.origin !== location.origin) {
+      const readable = new Image()
+      readable.crossOrigin = 'anonymous'
+      readable.src = url.href
+      try {
+        await readable.decode()
+        source = readable
+      } catch {
+        return null
+      }
+    }
+  }
+  const fullyInside =
+    image &&
+    left >= image.rect.left &&
+    top >= image.rect.top &&
+    right <= image.rect.right &&
+    bottom <= image.rect.bottom
+  if (!fullyInside) {
+    const { default: html2canvas } = await import('./vendor/conversation/html2canvas.esm.js')
+    const rendered = await html2canvas(body, {
+      x: left - base.left,
+      y: top - base.top,
+      width: Math.ceil(width),
+      height: Math.ceil(height),
+      scale,
+      backgroundColor: '#ffffff',
+      useCORS: true,
+      logging: false,
+      imageTimeout: 3500,
+      removeContainer: true
+    })
+    ctx.drawImage(rendered, 0, 0, width, height)
+  }
+  ctx.translate(-left, -top)
+  if (source) {
+    const r = image.rect
+    ctx.drawImage(source, r.left, r.top, r.width, r.height)
+  }
+  for (const g of existing)
+    if (areaOverlap(padBounds(g.box, 2), padBounds(box, 1))) paintInk(ctx, g.shapes, g.leader, g.color)
+  paintInk(ctx, shapes)
+  return canvas.toDataURL('image/png')
+}
+
+export function createConversation(
+  container,
+  { onCreate = () => {}, onOpen = () => {}, onStatus = () => {},
+    onGestureChange = () => {}, onMark = () => {} } = {}
+) {
+  const thread = make('div', 'pd-thread'),
+    messagesEl = make('div', 'pd-messages')
+  const ink = svg('svg', { class: 'pd-ink', 'aria-hidden': 'true' })
+  const savedInk = svg('g'),
+    liveInk = svg('g')
+  ink.append(savedInk, liveInk)
+  const buttons = make('div', 'pd-note-pins')
+  const hint = make('div', 'pd-gesture-hint')
+  hint.setAttribute('role', 'status')
+  thread.append(messagesEl, ink, buttons)
+  container.classList.add('pd-conversation')
+  container.replaceChildren(thread, hint)
+  const controller = new AbortController(),
+    signal = controller.signal
+  const items = new Map()
+  const measure = document.createElement('canvas').getContext('2d')
+  measure.font = '650 12px system-ui'
+  let notes = [],
+    mode = false,
+    active = null,
+    pending = null,
+    frame = 0,
+    disposed = false
+  let savedDirty = true,
+    finger = null,
+    fingerPlacement = null,
+    momentum = 0
+  let pencilContact = null
+  let hasGesture = false
+  const placementHint = '从笔迹画出箭头，或用手指轻点落点直接键入'
+  const eventPoint = (e) => ({ x: e.clientX, y: e.clientY })
+  function status(msg) {
+    hint.textContent = msg
+    hint.hidden = !msg
+    onStatus(msg)
+  }
+  status('')
+  function currentGeometry(note) {
+    const anchor = note.anchor,
+      item = items.get(anchor?.messageId)
+    if (!item) return null
+    return { ...getGeometry(item.body, anchor), color: note.kind === 'question' ? QUESTION_INK : INK }
+  }
+  function draw() {
+    frame = 0
+    buttons.inert = !!pending
+    const origin = thread.getBoundingClientRect()
+    const svgPath = (points, attrs = {}) => svg('path', { d: path(points, origin), ...attrs })
+    if (savedDirty) {
+      savedDirty = false
+      const rendered = document.createDocumentFragment(),
+        pins = document.createDocumentFragment()
+      for (const note of notes) {
+        const g = currentGeometry(note)
+        if (!g) continue
+        const question = note.kind === 'question'
+        const group = svg('g', { 'data-note-id': note.id })
+        if (question) group.setAttribute('stroke', g.color)
+        rendered.append(group)
+        for (const shape of g.shapes) group.append(svgPath(shape, { 'data-note-ink': note.id }))
+        const pin = make('button', 'pd-note-pin')
+        pin.type = 'button'
+        pin.classList.toggle('pd-question', question)
+        const index = note.index ?? notes.indexOf(note) + 1
+        pin.textContent = String(note.pinLabel || (question ? '问 ' + index : index))
+        pin.setAttribute('aria-label', '打开批注 ' + pin.textContent)
+        const halfWidth = Math.max(12, Math.ceil(measure.measureText(pin.textContent).width / 2) + 6)
+        const x = snip(g.endpoint.x - origin.left, halfWidth, Math.max(halfWidth, origin.width - halfWidth))
+        const y = snip(g.endpoint.y - origin.top, 12, Math.max(12, origin.height - 12))
+        const tip = { x: x + origin.left, y: y + origin.top }
+        const leader = [...g.leader.slice(0, -1), tip]
+        group.append(svgPath(leader, { class: 'pd-leader' }))
+        const prev = leader
+          .slice()
+          .reverse()
+          .find((p) => length(p, tip) > 16)
+        if (prev) {
+          const d = length(prev, tip),
+            dx = (tip.x - prev.x) / d,
+            dy = (tip.y - prev.y) / d
+          const edge = Math.min(halfWidth / Math.abs(dx), 12 / Math.abs(dy)) + 2
+          const arrow = { x: tip.x - edge * dx, y: tip.y - edge * dy }
+          group.append(
+            svgPath(
+              [
+                { x: arrow.x - 5 * dx + 3 * dy, y: arrow.y - 5 * dy - 3 * dx },
+                arrow,
+                { x: arrow.x - 5 * dx - 3 * dy, y: arrow.y - 5 * dy + 3 * dx }
+              ],
+              { class: 'pd-leader' }
+            )
+          )
+        }
+        pin.style.left = x + 'px'
+        pin.style.top = y + 'px'
+        pin.addEventListener('click', () => onOpen(note.id, pin.getBoundingClientRect()))
+        pins.append(pin)
+      }
+      savedInk.replaceChildren(rendered)
+      buttons.replaceChildren(pins)
+    }
+    const preview = document.createDocumentFragment()
+    if (pending) {
+      const item = items.get(pending.anchor.messageId)
+      if (item)
+        for (const shape of getGeometry(item.body, pending.anchor).shapes)
+          preview.append(svgPath(shape, { class: 'pd-preview' }))
+    }
+    if (active?.points?.length) preview.append(svgPath(active.points, { class: 'pd-preview' }))
+    liveInk.replaceChildren(preview)
+  }
+  function schedule() {
+    const drawing = !!(active || pending)
+    if (drawing !== hasGesture) {
+      hasGesture = drawing
+      onGestureChange()
+    }
+    if (!frame && !disposed) frame = requestAnimationFrame(draw)
+  }
+  function invalidate() {
+    savedDirty = true
+    schedule()
+  }
+  function cancel() {
+    const pointer = active?.id
+    active = null
+    if (pointer != null && thread.hasPointerCapture?.(pointer)) thread.releasePointerCapture(pointer)
+    pending = null
+    finger = null
+    fingerPlacement = null
+    pencilContact = null
+    status('')
+    schedule()
+  }
+  // Keep the original text/image anchor and pending capture. Re-project
+  // against the current message when redoing after scrolling or reflow.
+  function undoGesture() {
+    const selection = pending || (active?.points.length > 1 ? select(active.points) : null)
+    cancel()
+    if (!selection) return null
+    const { anchor, picture } = selection
+    return { anchor, picture }
+  }
+  function redoGesture(selection) {
+    const item = items.get(selection.anchor.messageId)
+    if (!item || !mode || active || pending) return false
+    const body = item.body
+    const existing = notes.filter(n => n.anchor?.messageId === selection.anchor.messageId)
+      .map(currentGeometry).filter(Boolean)
+    pending = { ...selection, body, existing, image: null }
+    if (selection.anchor.reference === 'image') {
+      const img = body.querySelectorAll('img')[selection.anchor.imageIndex]
+      if (img) pending.image = { img, rect: img.getBoundingClientRect() }
+    }
+    status(placementHint)
+    schedule()
+    return true
+  }
+  function captureView() {
+    const view = container.getBoundingClientRect()
+    for (const [id, item] of items) {
+      const r = item.article.getBoundingClientRect()
+      if (r.bottom > view.top + 2)
+        return { messageId: id, offset: r.top - view.top, scrollTop: container.scrollTop }
+    }
+    return { scrollTop: container.scrollTop }
+  }
+  function restoreView(view) {
+    if (!view) return
+    const item = items.get(view.messageId)
+    if (item && Number.isFinite(view.offset)) {
+      container.scrollTop +=
+        item.article.getBoundingClientRect().top - container.getBoundingClientRect().top - view.offset
+    } else if (Number.isFinite(view.scrollTop)) container.scrollTop = view.scrollTop
+    schedule()
+  }
+  function setMessages(messages = []) {
+    const view = captureView(),
+      ids = new Set(messages.map((m) => m.id))
+    if (pending && !ids.has(pending.anchor.messageId)) cancel()
+    for (const [id, item] of items)
+      if (!ids.has(id)) {
+        observer.unobserve(item.article)
+        item.article.remove()
+        items.delete(id)
+      }
+    for (const [index, m] of messages.entries()) {
+      let item = items.get(m.id)
+      if (!item) {
+        const article = make('article', 'pd-message'),
+          head = make('div', 'pd-message-role'),
+          body = make('div', 'pd-message-body')
+        article.dataset.messageId = m.id
+        article.append(head, body)
+        item = { article, head, body }
+        items.set(m.id, item)
+        observer.observe(article)
+      }
+      item.article.dataset.role = m.role
+      item.head.textContent = m.role === 'user' ? '你' : '助手'
+      if (item.article !== messagesEl.children[index])
+        messagesEl.insertBefore(item.article, messagesEl.children[index] || null)
+      const imageKey = JSON.stringify([m.images || [], m.imagesUnavailable || []])
+      if (item.text !== m.text || item.imageKey !== imageKey) {
+        renderBody(item.body, m)
+        item.text = m.text
+        item.imageKey = imageKey
+      }
+    }
+    restoreView(view)
+    invalidate()
+  }
+  function select(loop) {
+    const box = bounds(loop)
+    const diagonal = Math.hypot(box.width, box.height)
+    if (diagonal < 9) return null
+    const open = Math.min(box.width, box.height) < 4 || length(loop[0], loop.at(-1)) > diagonal * 0.6
+    if (!open && box.width * box.height < 65) return null
+    const search = open ? padBounds(box, 10) : box
+    let item = null,
+      best = 0,
+      messageId = null
+    for (const [id, entry] of items) {
+      const score = areaOverlap(search, entry.body.getBoundingClientRect())
+      if (score > best) {
+        best = score
+        item = entry
+        messageId = id
+      }
+    }
+    if (!item) return null
+    const body = item.body,
+      hit = hitText(body, loop, search, open),
+      image = hitImage(body, loop, open ? padBounds(box, 1) : box)
+    const reference = image ? 'image' : hit.rects.length ? 'text' : 'body'
+    const r = image?.rect || (hit.rects.length ? union(hit.rects) : body.getBoundingClientRect())
+    const full = body.innerText
+    const plain = body.textContent,
+      spans = hit.spans,
+      start = spans[0]?.start,
+      end = spans.at(-1)?.end
+    const context =
+      start == null
+        ? full.slice(0, 1800)
+        : plain.slice(Math.max(start - 450, 0), Math.min(end + 450, start + 2400))
+    const anchor = {
+      messageId,
+      quote: hit.quote,
+      context,
+      spans,
+      reference,
+      ink: localPoints(shrinkPoints(loop), r),
+      rows: rowBoxes(hit.rects).length,
+      sourceWidth: r.width
+    }
+    if (open) {
+      const first = loop[0],
+        last = loop.at(-1),
+        dx = last.x - first.x,
+        dy = last.y - first.y
+      const chord = Math.max(1, length(first, last))
+      const straight = loop.every(
+        (p) => Math.abs(dx * (first.y - p.y) - (first.x - p.x) * dy) / chord <= Math.max(2, box.width * 0.025)
+      )
+      anchor.strokeKind = straight && box.width > box.height * 3 ? 'underline' : 'mark'
+    }
+    if (spans.length) {
+      anchor.affix = {
+        before: plain.slice(Math.max(0, start - 36), start),
+        after: plain.slice(end, end + 36)
+      }
+      anchor.fallbackInk = localPoints(shrinkPoints(loop, 80), body.getBoundingClientRect())
+    }
+    anchor.quote = readableQuote(anchor, image)
+    if (image) {
+      anchor.imageIndex = image.index
+      if (/^https?:/.test(image.img.src)) anchor.imageSource = image.img.src
+    }
+    const existing = notes
+      .filter((n) => n.anchor?.messageId === messageId)
+      .map(currentGeometry)
+      .filter(Boolean)
+    // Keep the original appearance for pictures, white space, and previous ink.
+    const capture =
+      reference !== 'text' ||
+      anchor.strokeKind === 'mark' ||
+      existing.some((g) => areaOverlap(padBounds(g.box, 2), search))
+    const picture = capture ? snapshot(body, [loop], box, image, existing).catch(() => null) : null
+    return { anchor, picture, body, image, existing }
+  }
+  // The second diagonal of an X crosses the middle of the first stroke
+  // and stays near it. A connector heads out from the marked area.
+  function addCrossStroke(selection, stroke) {
+    const { anchor, body, image, existing } = selection
+    if (!anchor.strokeKind || anchor.extraInk?.length || stroke.length < 2) return false
+    const geometry = getGeometry(body, anchor),
+      original = geometry.shapes[0]
+    const a = original[0],
+      b = original.at(-1),
+      c = stroke[0],
+      d = stroke.at(-1)
+    const oldLen = length(a, b),
+      newLen = length(c, d)
+    if (oldLen < 8 || newLen < oldLen * 0.45 || newLen > oldLen * 1.65) return false
+    const ux = b.x - a.x,
+      uy = b.y - a.y,
+      vx = d.x - c.x,
+      vy = d.y - c.y
+    const determinant = ux * vy - uy * vx
+    if (Math.abs(determinant) < oldLen * newLen * 0.45) return false
+    const t = ((c.x - a.x) * vy - (c.y - a.y) * vx) / determinant
+    const u = ((c.x - a.x) * uy - (c.y - a.y) * ux) / determinant
+    if (t < 0.18 || t > 0.82 || u < 0.18 || u > 0.82) return false
+    anchor.strokeKind = 'mark'
+    anchor.extraInk = [localPoints(shrinkPoints(stroke), geometry.reference)]
+    const shapes = [...geometry.shapes, stroke]
+    selection.picture = snapshot(body, shapes, bounds(shapes.flat()), image, existing).catch(() => null)
+    return true
+  }
+  function finish(selected, stroke) {
+    const geo = getGeometry(selected.body, selected.anchor)
+    const end = stroke.at(-1)
+    const center = { x: (geo.box.left + geo.box.right) / 2, y: (geo.box.top + geo.box.bottom) / 2 }
+    // A tap places a pin. Start its connector at the closest point on the ring.
+    if (stroke.length < 2 || length(stroke[0], end) < 4) {
+      const next = geo.shapes
+        .flat()
+        .reduce((best, p) => (length(p, end) < length(best, end) ? p : best), center)
+      stroke = [next, end]
+    }
+    selected.anchor.leader = leaderPoints(shrinkPoints(stroke, 80), geo.box)
+    const rect = new DOMRect(end.x - 8, end.y - 8, 16, 16)
+    pending = null
+    active = null
+    status('')
+    schedule()
+    // Start the image work independently of creating and focusing the editor.
+    const capture =
+      selected.picture?.then((image) => (image ? { image } : { imageUnavailable: true })) ?? null
+    return onCreate(selected.anchor, rect, capture)
+  }
+  function samePenStart(point) {
+    // A completed loop also ends at its start. Only pair start events
+    // while there is no stroke trajectory yet.
+    return active?.pointerType === 'pen' && active.points.length === 1 &&
+      length(eventPoint(point), active.points[0]) < 16
+  }
+  function startStroke(point, pointerType, id, started) {
+    if (active) {
+      if (active.pointerType !== 'pen' || pointerType !== 'pen') return false
+      // A new Pencil contact is a stroke boundary even if both end events
+      // went missing. Keep the selection, but never submit a partial arrow.
+      if (!pending) finishPointer(active.points.at(-1), true)
+      else active = null
+    }
+    pencilContact = null
+    finger = fingerPlacement = null
+    stopMomentum()
+    active = { id, pointerType, started, points: [eventPoint(point)] }
+    schedule()
+    return true
+  }
+  function pointerDown(e) {
+    if (!mode || e.button !== 0) return
+    fingerPlacement = null
+    stopMomentum()
+    if (e.pointerType === 'touch') {
+      if (!active && e.isPrimary)
+        finger = {
+          id: e.pointerId,
+          point: eventPoint(e),
+          origin: eventPoint(e),
+          started: e.timeStamp,
+          moved: false,
+          time: e.timeStamp,
+          speed: 0,
+          scroller: e.target.closest('.pd-table,pre')
+        }
+      return
+    }
+    if (!pending && e.target.closest('.pd-note-pin')) return
+    // WebKit can deliver touchstart before pointerdown. Bind the two
+    // streams to one stroke instead of treating that as a second pen.
+    if (e.pointerType === 'pen' && samePenStart(e) && pencilContact?.stroke === active &&
+        !pencilContact.pointerSeen) {
+      active.id = e.pointerId
+      pencilContact.pointerSeen = true
+    } else if (!startStroke(e, e.pointerType, e.pointerId, e.timeStamp)) return
+    e.preventDefault()
+    try {
+      thread.setPointerCapture(e.pointerId)
+    } catch {}
+  }
+  function addPoint(e) {
+    const p = eventPoint(e)
+    if (length(active.points.at(-1), p) > 0.7) active.points.push(p)
+  }
+  // In annotation mode the browser must not take a Pencil stroke for a pan.
+  // One finger still scrolls the document, two fingers retain native zoom.
+  function stopMomentum() {
+    if (momentum) cancelAnimationFrame(momentum)
+    momentum = 0
+  }
+  function glide(speed) {
+    let last = performance.now()
+    function tick(now) {
+      const dt = Math.min(32, now - last),
+        before = container.scrollTop
+      last = now
+      container.scrollTop += speed * dt
+      speed *= Math.exp(-dt / 160)
+      if (Math.abs(speed) > 0.045 && before !== container.scrollTop) momentum = requestAnimationFrame(tick)
+      else momentum = 0
+    }
+    if (Math.abs(speed) > 0.15) momentum = requestAnimationFrame(tick)
+  }
+  function pointerMove(e) {
+    if (finger?.id === e.pointerId) {
+      const p = eventPoint(e),
+        dt = Math.max(8, e.timeStamp - finger.time)
+      if (length(p, finger.origin) > 8) finger.moved = true
+      if (pending && !finger.moved) return
+      const dy = finger.point.y - p.y
+      container.scrollTop += dy
+      if (finger.scroller) finger.scroller.scrollLeft += finger.point.x - p.x
+      finger.speed = 0.45 * finger.speed + 0.55 * snip(dy / dt, -3, 3)
+      finger.point = p
+      finger.time = e.timeStamp
+      return
+    }
+    if (!active || active.id !== e.pointerId || e.timeStamp < active.started) return
+    e.preventDefault()
+    for (const coalesced of e.getCoalescedEvents?.() || []) addPoint(coalesced)
+    addPoint(e)
+    schedule()
+  }
+  function finishPointer(end, interrupted = false) {
+    addPoint(end)
+    const id = active.id
+    const pts = active.points
+    active = null
+    if (id != null && thread.hasPointerCapture?.(id)) thread.releasePointerCapture(id)
+    if (pending) {
+      if (addCrossStroke(pending, pts)) {
+        schedule()
+        return
+      }
+      return finish(pending, pts)
+    }
+    if (pts.length < 2) {
+      schedule()
+      return
+    }
+    const { loop, tail } = splitGesture(pts)
+    const selection = select(loop)
+    if (!selection) {
+      schedule()
+      return
+    }
+    pending = selection
+    onMark()
+    if (tail && !interrupted) return finish(selection, tail)
+    else {
+      status(placementHint)
+      schedule()
+    }
+  }
+  function pointerUp(e) {
+    if (finger?.id === e.pointerId) {
+      const point = eventPoint(e)
+      if (pending && !finger.moved && length(point, finger.origin) <= 8 && e.timeStamp - finger.started < 450) {
+        fingerPlacement = { point, at: performance.now() }
+      } else if (e.timeStamp - finger.time < 95) {
+        glide(finger.speed)
+      }
+      finger = null
+      return
+    }
+    if (!active || active.id !== e.pointerId || e.timeStamp < active.started) return
+    e.preventDefault()
+    // Pencil opens the editor for typing, drawing or photos. Let a tap on
+    // the field start text input, so iPadOS never enters editing on pen-up.
+    const pen = active.pointerType === 'pen'
+    const focus = finishPointer(e)
+    if (!pen && typeof focus === 'function') focus()
+  }
+  function rememberPencil(e) {
+    if (!mode || (!pending && e.target.closest('.pd-note-pin'))) return
+    const touches = Array.from(e.changedTouches || [])
+    const pencil = touches.find(touch => touch.touchType === 'stylus') ||
+      touches.find(touch => touch.touchType == null && !pencilContact && samePenStart(touch))
+    if (!pencil) return
+    // Only own Pencil gestures on the annotating surface. Native finger
+    // taps and pinch zoom must remain available, including on saved pins.
+    const paired = !pencilContact && samePenStart(pencil)
+    if (!paired && !startStroke(pencil, 'pen', null, e.timeStamp)) return
+    if (e.cancelable) e.preventDefault()
+    pencilContact = { id: pencil.identifier, stroke: active, pointerSeen: paired }
+  }
+  function pencilTouch(e) {
+    if (!pencilContact) return
+    const touch = Array.from(e.changedTouches || []).find(point =>
+      point.identifier === pencilContact.id && point.touchType !== 'direct')
+    if (touch && e.cancelable) e.preventDefault()
+    return touch
+  }
+  function movePencilTouch(e) {
+    const touch = pencilTouch(e)
+    // Prefer coalesced pointer samples. Fall back to native points only
+    // when the pointer stream never started or was interrupted.
+    if (touch && active === pencilContact.stroke && active.id == null) {
+      addPoint(touch)
+      schedule()
+    }
+  }
+  function endPencilTouch(e) {
+    const touch = pencilTouch(e)
+    if (!touch) return
+    const { stroke } = pencilContact
+    pencilContact = null
+    if (active !== stroke) return
+    if (e.type === 'touchcancel') {
+      active = null
+      schedule()
+      return
+    }
+    finishPointer(touch)
+  }
+  const observer = new ResizeObserver(invalidate)
+  observer.observe(thread)
+  observer.observe(container)
+  container.addEventListener('load', invalidate, { capture: true, signal })
+  container.addEventListener(
+    'scroll',
+    (e) => {
+      if (e.target !== container) invalidate()
+      else if (active) schedule()
+    },
+    { capture: true, passive: true, signal }
+  )
+  thread.addEventListener('pointerdown', pointerDown, { signal, passive: false })
+  thread.addEventListener('pointermove', pointerMove, { signal, passive: false })
+  thread.addEventListener('pointerup', pointerUp, { signal, passive: false })
+  thread.addEventListener('touchstart', rememberPencil, { signal, passive: false })
+  thread.addEventListener('touchmove', movePencilTouch, { signal, passive: false })
+  thread.addEventListener('touchend', endPencilTouch, { signal, passive: false, capture: true })
+  thread.addEventListener('touchcancel', endPencilTouch, { signal, capture: true })
+  thread.addEventListener(
+    'pointercancel',
+    (e) => {
+      if (finger?.id === e.pointerId) finger = null
+      if (active?.id === e.pointerId && e.timeStamp >= active.started) {
+        if (pencilContact?.stroke === active) active.id = null
+        else active = null
+        schedule()
+      }
+    },
+    { signal }
+  )
+  thread.addEventListener(
+    'lostpointercapture',
+    (e) => {
+      if (active?.id === e.pointerId && e.timeStamp >= active.started) {
+        // A late capture loss can refer to the previous stroke with the
+        // same pointerId. Never discard a live, independently tracked pen.
+        if (thread.hasPointerCapture?.(e.pointerId) || pencilContact?.stroke === active) return
+        active = null
+        schedule()
+      }
+    },
+    { signal }
+  )
+  thread.addEventListener(
+    'click',
+    (e) => {
+      if (!mode) return
+      const placement = fingerPlacement
+      fingerPlacement = null
+      if (placement && pending && performance.now() - placement.at < 650 &&
+          length(eventPoint(e), placement.point) < 24) {
+        // A direct tap generates the same native click as the summary button.
+        // Create the annotation and focus its field within that click.
+        e.preventDefault()
+        const focus = finish(pending, [placement.point])
+        if (typeof focus === 'function') focus()
+      } else if (e.target.closest('.pd-message-body a')) e.preventDefault()
+    },
+    { signal }
+  )
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape' && (active || pending)) cancel()
+      if (e.key === 'Enter' && pending && !e.target.closest('input,textarea,[contenteditable="true"]')) {
+        e.preventDefault()
+        const g = getGeometry(pending.body, pending.anchor)
+        const focus = finish(pending, [{ x: g.box.right + 24, y: (g.box.top + g.box.bottom) / 2 }])
+        if (typeof focus === 'function') focus()
+      }
+    },
+    { signal }
+  )
+  document.fonts?.ready.then(invalidate)
+  return {
+    setMessages,
+    hasGesture: () => !!(active || pending),
+    undoGesture,
+    redoGesture,
+    setNotes(next = []) {
+      notes = next
+      invalidate()
+    },
+    setMode(value) {
+      mode = !!value
+      container.classList.toggle('pd-annotating', mode)
+      if (!mode) {
+        stopMomentum()
+        finger = null
+        cancel()
+      }
+    },
+    scrollToMessage(id) {
+      const item = items.get(id)
+      if (item)
+        container.scrollTop +=
+          item.article.getBoundingClientRect().top - container.getBoundingClientRect().top - 12
+      schedule()
+    },
+    captureView,
+    restoreView,
+    cancel,
+    destroy() {
+      disposed = true
+      stopMomentum()
+      pencilContact = null
+      controller.abort()
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      container.replaceChildren()
+      container.classList.remove('pd-conversation', 'pd-annotating')
+    }
+  }
+}
+
+export { renderBody as renderMessageBody }

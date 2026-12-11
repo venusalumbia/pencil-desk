@@ -1,0 +1,580 @@
+"""Pencil Desk's local client for the Codex app-server JSON-RPC protocol."""
+import base64
+from collections import Counter
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import html
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import stat
+import subprocess
+import threading
+import time
+import uuid
+
+
+class BridgeError(RuntimeError):
+    def __init__(self, code, message, uncertain=False):
+        super().__init__(message)
+        self.code = code
+        self.uncertain = uncertain
+
+
+class _RpcError(BridgeError):
+    def __init__(self, method, error):
+        detail = str(error.get('message', '未知错误'))
+        lower = detail.lower()
+        if 'active writer' in lower:
+            code = 'thread_busy'
+        elif any(w in lower for w in ('unauthorized', 'authentication', 'not authenticated', 'login')):
+            code = 'auth'
+        elif any(w in lower for w in ('thread not found', 'no rollout found', 'unknown thread')):
+            code = 'thread_not_found'
+        elif error.get('code') == -32601:
+            code = 'unsupported'
+        else:
+            code = 'rpc_rejected'
+        super().__init__(code, f'Codex {method}：{detail[:500]}')
+
+
+class _RPC:
+    def __init__(self):
+        binary = (os.environ.get('PENCIL_CODEX_BIN') or shutil.which('codex')
+                  or os.environ.get('CODEX_APP_RUNTIME_CLI_PATH'))
+        if not binary:
+            raise BridgeError('cli_missing', '找不到本机 Codex CLI，请设置 PENCIL_CODEX_BIN。')
+        # The documented control socket can share a writer with a daemon-hosted
+        # client. The desktop app may instead run its own stdio-only writer.
+        home = Path(os.environ.get('CODEX_HOME',Path.home()/'.codex'))
+        sock = os.environ.get('PENCIL_CODEX_SOCKET')
+        default = home/'app-server-control/app-server-control.sock'
+        try:
+            if not sock and stat.S_ISSOCK(default.stat().st_mode):
+                sock = str(default)
+        except FileNotFoundError:
+            pass
+        transport = ['proxy','--sock',sock] if sock else ['--stdio']
+        try:
+            self.p = subprocess.Popen(
+                [binary,'app-server',*transport], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            raise BridgeError('cli_missing', f'Codex CLI 无法启动：{exc}') from exc
+        self.responses = queue.Queue()
+        self.completed = queue.Queue()
+        self.counter = 0
+        self.write_lock = threading.Lock()
+        threading.Thread(target=self._read, daemon=True).start()
+        try:
+            self.call('initialize', {
+                'clientInfo': {'name':'pencil_desk', 'title':'Pencil Desk', 'version':'1.0'},
+                'capabilities': {'experimentalApi':True},
+            })
+            self._write({'method':'initialized', 'params':{}})
+        except BaseException:
+            self.close()
+            raise
+
+    def _write(self, obj):
+        try:
+            with self.write_lock:
+                self.p.stdin.write(json.dumps(obj, ensure_ascii=False).encode() + b'\n')
+                self.p.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise BridgeError('transport', '与本机 Codex 的连接已断开。') from exc
+
+    def _read(self):
+        try:
+            for line in self.p.stdout:
+                obj = json.loads(line)
+                if 'id' not in obj:
+                    if obj.get('method') == 'turn/completed':
+                        self.completed.put(obj['params'])
+                    continue
+                if 'method' in obj:
+                    # The notebook never grants permissions or acts as a tool host.
+                    self._write({'id':obj['id'],'error':{
+                        'code':-32601,'message':'Pencil Desk does not handle interactive requests'}})
+                else:
+                    self.responses.put(obj)
+        except (OSError, ValueError, BridgeError):
+            pass
+        finally:
+            self.responses.put(None)
+            self.completed.put(None)
+
+    def wait_completed(self, target, turn_id, timeout=1800):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                event = self.completed.get(timeout=max(0.01,end-time.monotonic()))
+            except queue.Empty:
+                break
+            if event is None:
+                raise BridgeError('transport', f'等待回答时连接断开。会话编号 {target}。',True)
+            if event['threadId'] == target and event['turn']['id'] == turn_id:
+                return event['turn']
+        raise BridgeError('answer_timeout', f'等待回答超时。会话编号 {target}。',True)
+
+    def call(self, method, params):
+        self.counter += 1
+        self._write({'id':self.counter,'method':method,'params':params})
+        try:
+            obj = self.responses.get(timeout=100)
+        except queue.Empty as exc:
+            raise BridgeError('timeout', f'本机 Codex 未及时回应 {method}。') from exc
+        if obj is None or obj.get('id') != self.counter:
+            raise BridgeError('transport', f'读取 Codex {method} 回执时连接断开。')
+        if 'error' in obj:
+            raise _RpcError(method,obj['error'])
+        return obj['result']
+
+    def pages(self, method, params):
+        cursor = None
+        while True:
+            page = self.call(method,dict(params, cursor=cursor, limit=60))
+            yield from page['data']
+            next_cursor = page.get('nextCursor')
+            if not next_cursor:
+                return
+            if next_cursor == cursor:
+                raise BridgeError('protocol', 'Codex 返回了重复的历史分页游标。')
+            cursor = next_cursor
+
+    def close(self):
+        self.p.stdin.close()
+        try:
+            self.p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.p.terminate()
+            try:
+                self.p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+        self.p.stdout.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def _turns(rpc, thread, **params):
+    if thread.get('historyMode') == 'legacy':
+        data = rpc.call('thread/read', {'threadId':thread['id'], 'includeTurns':True})
+        turns = data['thread']['turns']
+        yield from (reversed(turns) if params.get('sortDirection') == 'desc' else turns)
+        return
+    yield from rpc.pages('thread/turns/list', {
+        'threadId':thread['id'], 'itemsView':'summary', 'sortDirection':'asc', **params,
+    })
+
+
+def _data_url(path):
+    try:
+        f = Path(path)
+        if not f.is_file():
+            return None
+        with f.open('rb') as fp:
+            sig = fp.read(16)
+            if sig.startswith(b'\xff\xd8\xff'):
+                mime = 'jpeg'
+            elif sig.startswith(b'\x89PNG\r\n\x1a\n'):
+                mime = 'png'
+            elif sig.startswith((b'GIF87a',b'GIF89a')):
+                mime = 'gif'
+            elif sig[:4] == b'RIFF' and sig[8:12] == b'WEBP':
+                mime = 'webp'
+            else:
+                return None
+            fp.seek(0)
+            return f'data:image/{mime};base64,' + base64.b64encode(fp.read()).decode()
+    except (OSError, ValueError):
+        return None
+
+
+def _rollout_images(path, wanted):
+    """Recover the model's embedded copy only for an exact requested attachment."""
+    found = {}
+    try:
+        with path.open('rb') as fp:
+            for line in fp:
+                if b'"input_image"' not in line or b'"image_url"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                payload = entry.get('payload', {})
+                if entry.get('type') != 'response_item' or payload.get('role') != 'user':
+                    continue
+                source = None
+                for part in payload.get('content', []):
+                    if part.get('type') == 'input_text':
+                        tag = re.fullmatch(r'<image\s+[^>]*\bpath="([^"]+)"[^>]*>', part.get('text','').strip())
+                        source = html.unescape(tag[1]) if tag else None
+                    elif part.get('type') == 'input_image' and source in wanted:
+                        url = part.get('image_url', '')
+                        if isinstance(url,str) and url.startswith('data:image/'):
+                            found[source] = url
+                        source = None
+                if found.keys() >= wanted:
+                    break
+    except OSError:
+        pass
+    return found
+
+
+def _recover(rpc, thread, paths):
+    home = Path(os.environ.get('CODEX_HOME', Path.home()/'.codex'))
+    roots = (home/'sessions', home/'archived_sessions')
+    found, visited = {}, set()
+    while paths - found.keys() and thread['id'] not in visited:
+        tid = str(uuid.UUID(thread['id']))
+        visited.add(tid)
+        # A resumed thread can point to a later rollout segment. Its first
+        # segment can still contain the original encoded input from the model.
+        candidates = [Path(thread['path'])] if thread.get('path') else []
+        for root in roots:
+            candidates.extend(root.glob(f'**/rollout-*-{tid}.jsonl'))
+        for path in dict.fromkeys(candidates):
+            found.update(_rollout_images(path, paths-found.keys()))
+            if found.keys() >= paths:
+                return found
+        parent = thread.get('forkedFromId')
+        if not parent:
+            break
+        try:
+            thread = rpc.call('thread/read',{'threadId':parent})['thread']
+        except _RpcError:
+            break
+    return found
+
+
+def _text_input(value):
+    return {'type':'text','text':value,'text_elements':[]}
+
+
+def _image_inputs(images):
+    for url in images:
+        if not isinstance(url,str) or not re.match(r'^data:image/(?:png|jpeg|webp);base64,',url):
+            raise BridgeError('invalid_image', '附图格式无效，请使用 PNG、JPEG 或 WebP。')
+        try:
+            base64.b64decode(url.partition(',')[2],validate=True)
+        except ValueError as exc:
+            raise BridgeError('invalid_image', '附图数据不完整。') from exc
+        yield {'type':'image','url':url}
+
+
+def _build_legacy_input(notes, question):
+    # Older journals fingerprinted the full RPC input. Keep its exact format for
+    # verifying their receipts and recognizing submissions already in flight.
+    intro = ('请回答下面的问题，结合原会话、圈选内容及附图。'
+             if question else f'我在会话中留下了 {len(notes)} 条批注，请结合各自的原文和附图处理。')
+    result = [_text_input(intro)]
+    for index, note in enumerate(notes,1):
+        fields = [f'批注 {note.get("index") or index}（编号 {note["id"]}）']
+        for key, label in [('messageId','原消息'),('quote','圈选原文'),('context','上下文'),('text','我的批注')]:
+            if note.get(key):
+                fields.append(f'{label}：{note[key]}')
+        if note.get('spans'):
+            fields.append('圈选位置（渲染后原消息内的 UTF-16 偏移，起点包含、终点不含）：'
+                          +json.dumps(note['spans'],ensure_ascii=False,separators=(',',':')))
+        images = note.get('images',[])
+        if images:
+            fields.append(f'紧接本条的 {len(images)} 张附图为圈选或手绘内容。')
+        result.append(_text_input('\n'.join(fields)))
+        result.extend(_image_inputs(images))
+    return result
+
+
+def _short_quote(quote):
+    if len(quote) > 320:
+        return quote[:239].rstrip() + '…' + quote[-80:].lstrip()
+    return quote
+
+
+def _note_context(note, quote, duplicate):
+    context = note.get('context','')
+    if context.strip() in ('', '""', '{}', quote):
+        return ''
+    if note.get('contextNeeded') is not True:
+        if quote in ('图片选区','手绘选区') and note.get('images'):
+            return ''
+        cjk = len(re.findall(r'[\u3400-\u9fff]',quote))
+        alnum = sum(char.isalnum() for char in quote)
+        repeated = bool(quote) and context.count(quote) > 1
+        if not (duplicate or repeated or (cjk < 5 and alnum < 12)):
+            return ''
+
+    # Legacy browsers copied up to 450 UTF-16 units before the first span.
+    # When they found several occurrences, center the excerpt on that span.
+    spans = note.get('spans')
+    first = spans[0] if isinstance(spans,list) and spans and isinstance(spans[0],dict) else {}
+    needle = quote if quote and quote in context else first.get('text')
+    offset = 0
+    if isinstance(needle,str) and needle:
+        offset = max(0,context.find(needle))
+        start = first.get('start')
+        if len(context) > 160 and type(start) is int and start >= 0:
+            before = context[:450].encode('utf-16-le',errors='surrogatepass')
+            center = len(before[:2 * min(start,450)].decode('utf-16-le',errors='ignore'))
+            left = context.rfind(needle,0,center+len(needle))
+            right = context.find(needle,center)
+            offset = min((i for i in (offset,left,right) if i >= 0),key=lambda i:abs(i-center))
+
+    left = max(0,offset-68)
+    right = left+158
+    return ('…' if left else '') + context[left:right].strip() + ('…' if right < len(context) else '')
+
+
+def _build_input(notes, question, *, summary='', round=None):
+    if question:
+        intro = '请回答以下问题。'
+    else:
+        intro = f'第 {round} 轮批注' if round is not None else '批注'
+        if summary:
+            intro = f'总说明：{summary}\n\n{intro}'
+    result = [_text_input(intro)]
+    groups = {}
+    quotes = Counter(n.get('quote','').strip() for n in notes)
+    for index, note in enumerate(notes,1):
+        source = note.get('messageId') or index
+        groups.setdefault(source,[]).append((index,note))
+
+    for group in groups.values():
+        if len(group) > 1:
+            result.append(_text_input('同一原消息的批注'))
+        for index, note in group:
+            label = note.get('index')
+            if type(label) is not int or label < 1 or label > 999999:
+                label = index
+            fields = [] if question else [f'批注 {label}']
+            quote = note.get('quote','').strip()
+            if quote:
+                fields.append(f'原文：「{_short_quote(quote)}」')
+            context = _note_context(note,quote,quotes[quote] > 1)
+            if context:
+                fields.append(f'附近原文：{context}')
+            if note.get('text','').strip():
+                fields.append(note['text'].strip())
+            images = note.get('images',[])
+            if images:
+                fields.append(f'附图 {len(images)} 张')
+            result.append(_text_input('\n'.join(fields)))
+            result.extend(_image_inputs(images))
+    return result
+
+
+def _input_digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
+
+
+def _answer(turn):
+    if turn['status'] != 'completed':
+        detail = (turn.get('error') or {}).get('message') or turn['status']
+        raise BridgeError('turn_failed', f'侧聊未完成：{detail}')
+    messages = [i for i in turn['items'] if i['type']=='agentMessage' and i.get('text')]
+    final = [i['text'] for i in messages if i.get('phase') == 'final_answer']
+    if not final:
+        final = [i['text'] for i in messages if not i.get('phase')]
+    if not final:
+        raise BridgeError('empty_answer', '侧聊已结束，Codex 没有返回最终答复。')
+    return '\n\n'.join(final)
+
+
+class Bridge:
+    def __init__(self, thread_id, data_dir):
+        self.thread_id = str(uuid.UUID(thread_id))
+        self.state_dir = Path(data_dir) / 'codex-receipts'
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.consumer_lock = threading.Lock()
+
+    def history(self):
+        with _RPC() as rpc:
+            thread = rpc.call('thread/read',{'threadId':self.thread_id})['thread']
+            messages, pending = [], []
+            for turn in _turns(rpc,thread):
+                for item in turn['items']:
+                    if item['type'] == 'agentMessage' and item.get('phase') != 'commentary':
+                        if item.get('text'):
+                            messages.append({'id':item['id'],'role':'assistant','text':item['text']})
+                        continue
+                    if item['type'] != 'userMessage':
+                        continue
+                    texts, images, unavailable = [], [], []
+                    for part in item['content']:
+                        kind = part['type']
+                        if kind == 'text':
+                            texts.append(part['text'])
+                        elif kind == 'localImage':
+                            url = _data_url(part['path'])
+                            if not url:
+                                pending.append((images,len(images),part['path'],unavailable))
+                            images.append(url)
+                        elif kind == 'image':
+                            if part.get('url'):
+                                images.append(part['url'])
+                            else:
+                                unavailable.append('此云端图片只有文件编号。')
+                    msg = {'id':item['id'],'role':'user','text':'\n'.join(texts),'images':images}
+                    if item.get('clientId'):
+                        msg['clientId'] = item['clientId']
+                    msg['imagesUnavailable'] = unavailable
+                    messages.append(msg)
+            if pending:
+                recovered = _recover(rpc,thread,{x[2] for x in pending})
+                for imgs, index, path, unavailable in pending:
+                    imgs[index] = recovered.get(path)
+                    if not imgs[index]:
+                        unavailable.append(f'无法读取历史图片：{Path(path).name}')
+            for m in messages:
+                if m.get('role') == 'user':
+                    m['images'] = [url for url in m['images'] if url]
+            title = thread.get('name') or thread.get('preview','')[:80] or 'Codex 会话'
+            return {'title':title,'messages':messages}
+
+    @contextmanager
+    def _journal(self, job_id):
+        key = hashlib.sha256(f'{self.thread_id}/{job_id}'.encode()).hexdigest()
+        path = self.state_dir / f'{key}.json'
+        with (self.state_dir / f'{key}.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            state = json.loads(path.read_text()) if path.exists() else {}
+            def save():
+                tmp = path.with_suffix('.tmp')
+                with tmp.open('w') as fp:
+                    json.dump(state,fp,ensure_ascii=False)
+                    fp.flush()
+                    os.fsync(fp.fileno())
+                os.replace(tmp,path)
+            yield state, save
+
+    def submit(self, job_id, notes, question=False, *, summary='', round=None):
+        client_id = str(uuid.uuid5(uuid.NAMESPACE_URL,f'pencil-desk:{self.thread_id}:{job_id}'))
+        with self._journal(job_id) as (state,save):
+            digest = _input_digest({'notes':notes,'summary':summary,'round':round})
+            if state:
+                expected = digest if state.get('input_version') == 2 else _input_digest(
+                    _build_legacy_input(notes,question))
+                if state['digest'] != expected or state['question'] != question:
+                    raise BridgeError('id_conflict', '同一提交编号已用于其他批注。')
+            if state.get('result'):
+                return state['result']
+            if state.get('dispatching') and not state.get('turn'):
+                raise BridgeError('delivery_unknown','前次投递回执缺失，请在 Codex 中核对。',True)
+            new_turn = not state.get('turn')
+            if new_turn:
+                content = _build_input(notes,question,summary=summary,round=round)
+                state.update(digest=digest,question=question,input_version=2)
+            with _RPC() as rpc:
+                if question and not state.get('target'):
+                    source = rpc.call('thread/read',{'threadId':self.thread_id})['thread']
+                    child = self._fork(rpc,source)
+                    state.update(target=child['id'],mode=(
+                        'side_chat' if child.get('attachedToThreadId') == self.thread_id else 'fork'))
+                    save()
+                target = state.get('target',self.thread_id)
+                if new_turn:
+                    state['dispatching'] = True
+                    save()
+                    method = 'turn/start' if question else 'thread/queue/add'
+                    params = {'threadId':target,'input':content,'clientUserMessageId':client_id}
+                    if question:
+                        params.update(environments=[],sandboxPolicy={'type':'readOnly','networkAccess':False},
+                                      approvalPolicy='never')
+                    try:
+                        receipt = rpc.call(method,params)
+                    except _RpcError:
+                        state.pop('dispatching',None)
+                        save()
+                        raise
+                    except BridgeError as exc:
+                        exc.uncertain = True
+                        raise
+                    if not question:
+                        result = {'status':'queued','mode':'main','threadId':target,
+                                  'queueId':receipt['queuedSubmission']['id'],'clientId':client_id}
+                        state['result'] = result
+                        save()
+                        threading.Thread(target=self._keep_consumer,daemon=True).start()
+                        return result
+                    state['turn'] = receipt['turn']['id']
+                    save()
+                if new_turn:
+                    # A persisted active turn can temporarily project as interrupted.
+                    # Only its owning server knows when the live turn actually ends.
+                    completed = rpc.wait_completed(target,state['turn'])
+                    if completed['status'] != 'completed':
+                        _answer(completed)
+                turn = self._wait_question(rpc,target,state['turn'])
+                result = {'status':'answered','mode':state['mode'],'threadId':target,
+                          'turnId':turn['id'],'answer':_answer(turn)}
+                state['result'] = result
+                save()
+                return result
+
+    def _fork(self,rpc,source):
+        read_only = ('这是独立的只读答疑。请仅根据继承的会话与用户提供的批注、附件回答。'
+                     '不要执行命令、调用工具、编辑文件或向源会话发消息。')
+        params = {'threadId':self.thread_id,'excludeTurns':True,'sandbox':'read-only',
+                  'approvalPolicy':'never','developerInstructions':read_only}
+        if source.get('historyMode') == 'paginated':
+            params['attachToSource'] = True
+        try:
+            child = rpc.call('thread/fork',params)['thread']
+        except _RpcError as exc:
+            msg = str(exc).lower()
+            attachment_unavailable = exc.code == 'thread_busy' or (
+                'attach' in msg and any(term in msg for term in ('unknown','unsupported','not supported','requires')))
+            if not params.get('attachToSource') or not attachment_unavailable:
+                raise
+            params.pop('attachToSource')
+            child = rpc.call('thread/fork',params)['thread']
+        if child['id'] == self.thread_id or child.get('forkedFromId') != self.thread_id:
+            raise BridgeError('fork_mismatch','Codex 返回的分支与源会话不匹配，未向该分支提问。')
+        return child
+
+    @staticmethod
+    def _wait_question(rpc,target,turn_id):
+        end = time.monotonic() + 1800
+        thread = rpc.call('thread/read',{'threadId':target})['thread']
+        while time.monotonic() < end:
+            turn = next((t for t in _turns(rpc,thread,sortDirection='desc') if t['id']==turn_id),None)
+            if turn and turn['status'] != 'inProgress':
+                return turn
+            time.sleep(0.8)
+        raise BridgeError('answer_timeout',f'侧聊仍未返回答复。会话编号 {target}。',True)
+
+    def _keep_consumer(self):
+        # A desktop writer drains its own durable queue after the current
+        # turn. If the thread is closed, temporarily resume it and let Codex
+        # drain the queue in order without steering or forcing a new turn.
+        try:
+            with self.consumer_lock, _RPC() as rpc:
+                source = rpc.call('thread/resume',{'threadId':self.thread_id,'excludeTurns':True})['thread']
+                while True:
+                    queued = rpc.call('thread/queue/list',{'threadId':self.thread_id,'limit':1})['data']
+                    if not queued and source['status']['type'] == 'idle':
+                        return
+                    # A newly opened writer may already have queued inputs on disk.
+                    # Start the oldest entry; preserve the order chosen by the user.
+                    if queued and source['status']['type'] == 'idle':
+                        first = queued[0]
+                        receipt = rpc.call('thread/queue/start',{
+                            'threadId':self.thread_id,'queuedSubmissionId':first['id']})
+                        rpc.wait_completed(self.thread_id,receipt['turn']['id'],timeout=86400)
+                    else:
+                        time.sleep(1)
+                    source = rpc.call('thread/read',{'threadId':self.thread_id})['thread']
+        except BridgeError:
+            # Queue acceptance was already confirmed independently of ownership.
+            return

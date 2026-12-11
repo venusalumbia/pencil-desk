@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    擘画师 · iPad 配对</title
+  ><style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font:
+        16px/1.65 -apple-system,
+        'PingFang SC',
+        sans-serif;
+      color: #243c32;
+      background: #f1f3eb;
+      min-height: 95vh;
+      display: grid;
+      place-items: center;
+      margin: 0;
+    }
+    main {
+      padding: 30px 40px;
+      text-align: center;
+      width: min(440px, 94vw);
+      background: #fffefa;
+      border: 1px solid #d9dfd4;
+      border-radius: 20px;
+    }
+    h1 {
+      font-size: 27px;
+      margin: 8px;
+    }
+    p,
+    small {
+      color: #5b6c61;
+    }
+    svg {
+      width: 245px;
+      max-width: 90%;
+    }
+    a {
+      color: #285d48;
+    }
+    small {
+      display: block;
+      margin: 10px 0;
+    }
+    footer {
+      border-top: 1px solid #d9dfd4;
+      padding-top: 14px;
+      font-size: 14px;
+    }
+  </style>
+  <main>
+    <h1>用 iPad 打开擘画师</h1>
+    <p>连接与 Mac 相同的 Wi-Fi，用相机扫描。</p>
+    <!--QR--><small>PAIR_ADDRESS<br />二维码可用一次，15 分钟内有效。<br />配对成功后，收藏 iPad 网页即可再次打开。</small>
+    <footer>
+      <a href="/pair">刷新 IP 二维码</a>　·　<a href="/pair?name=1">改用 Mac 名称</a>　·　<a href="LOCAL_PAIR"
+        >在本机打开工作台</a
+      >
+    </footer>
+  </main>
+</html>
