@@ -893,7 +893,7 @@ test('list markers, literal numbering and headings target structures; SSE append
     await page.evaluate(() => feed.onmessage({data:'history'}))
     await page.getByText('推送新增内容',{exact:true}).waitFor({timeout:2000})
     assert.equal(await page.locator('#comment').inputValue(),'换一个')
-    assert.equal(await page.locator('ol > li').count(),3)
+    assert.equal(await page.locator('#reader ol > li').count(),3)
     await page.locator('#fold').tap()
     await circle(page,await page.locator('.pd-message-body h2').evaluate(el => {
       const range = document.createRange()

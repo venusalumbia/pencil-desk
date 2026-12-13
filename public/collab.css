@@ -1,0 +1,56 @@
+/* Keep the workspace tabs in place. Only the handoff state occupies an extra row. */
+.top .navtabs { margin-left:0 }
+#dual {
+  margin-left:auto; display:inline-flex; align-items:center; gap:9px; padding:8px 11px;
+  min-height:42px; border-radius:11px; color:#4f6159; background:var(--paper);
+  border:1px solid var(--line); font-weight:550; font-size:14px; white-space:nowrap
+}
+#dual span {
+  width:31px; height:19px; border-radius:12px; padding:3px; display:flex;
+  background:#89998e
+}
+#dual span::before { content:""; width:13px; height:13px; border-radius:50%; background:white }
+#dual[aria-checked=true] { background:#e1eee5; color:var(--green); border-color:#a5c1b0 }
+#dual[aria-checked=true] span { background:var(--green); justify-content:flex-end }
+#handoff-status {
+  padding:10px clamp(14px,3vw,45px); background:#e2efe5; color:#235d49;
+  font-size:14px; line-height:1.5; overflow-wrap:anywhere; flex:none
+}
+#handoff-status strong { font-weight:620; margin-right:10px }
+#handoff-status span { font-size:13px }
+#handoff-status.caution { background:#fbefdb; color:#754417 }
+#collab-setup ol { font-size:15px; line-height:1.6; padding-left:23px; overflow-wrap:anywhere }
+#collab-setup li+li { margin-top:10px }
+#collab-setup footer { gap:8px; flex-wrap:wrap }
+#collab-setup code { color:var(--green); background:#eef3ed; border-radius:5px; padding:2px 4px }
+#mac-tip { color:var(--green); font-size:14px; margin:4px 0 14px }
+#workbench.dual #mark-dock label { display:none }
+#workbench.dual #mark-dock { padding:8px }
+#workbench.dual .draft-group .railitem { color:#204937; font-weight:520 }
+#workbench.dual .actions button { white-space:nowrap }
+@media(max-width:760px){
+  .top .brandline,.top .subbrand {display:none}
+}
+@media(max-width:620px){
+  #connection { font-size:0 }
+  .top { padding-inline:8px;gap:6px }
+  #connection i {margin-inline:1px}
+  #dual { font-size:13px; padding:6px;gap:6px }
+  .top .navtabs button { padding-inline:8px }
+}
+@media(max-width:480px){
+  .top .brand {font-size:0; gap:0}
+  .workspace-title { display:none }
+  .workbar { gap:4px;padding:7px 8px }
+  .workbar .actions {gap:5px}
+  .workbar .actions button {font-size:13px;padding-inline:7px}
+  #handoff-status span {display:block}
+}
+@media(max-width:370px){
+  .top .brand {display:none}
+  #dual {margin-left:0}
+  .top .navtabs {margin-left:auto}
+  .top {gap:3px}
+  .workbar .actions button {font-size:12px;padding-inline:4px}
+  .workbar .actions {gap:3px}
+}

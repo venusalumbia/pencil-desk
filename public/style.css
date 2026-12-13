@@ -191,7 +191,7 @@ aside h3 {
   color: #647369;
   margin-bottom: 9px;
 }
-aside h3 span,
+aside h3 #note-count,
 .notetag {
   background: #dde9da;
   border-radius: 5px;

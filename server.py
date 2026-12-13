@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / 'vendor'))
 from qrcodegen import QrCode
 from desktop_route import desktop_thread
 from workspaces import Workspaces
+import collab
 from read_note import valid_ref
 
 MAX_BODY = 40 * 1024 * 1024
@@ -67,7 +68,7 @@ def local_ip():
 def job_dict(row):
     job = {k:row[k] for k in ('id','kind','status','created')} | {
         'refs':json.loads(row['refs']), 'result':json.loads(row['result'] or '{}')}
-    if row['kind'] == 'batch':
+    if row['kind'] in ('batch','collab'):
         job.update(round=row['round'],summary=row['summary'])
     return job
 
@@ -198,13 +199,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(b'data: ready\n\n')
+            receipt=collab.sync(desk)
+            last_frame=time.monotonic()
             while True:
                 with desk.events:
-                    desk.events.wait_for(lambda: seen != desk.versions, timeout=12)
+                    desk.events.wait_for(lambda: seen != desk.versions, timeout=0.8 if receipt else 12)
                     topics = [name for name in desk.versions if desk.versions[name] != seen[name]]
                     seen = desk.versions.copy()
+                # The Mac hook has no HTTP connection to the desk. While a batch
+                # is outstanding, follow its tiny SQLite receipt locally and
+                # wake the browser only on transitions.
+                if receipt or 'jobs' in topics:
+                    current=collab.sync(desk)
+                    if current!=receipt and 'jobs' not in topics:
+                        topics.append('jobs')
+                    receipt=current
+                if not topics and time.monotonic()-last_frame<12:
+                    continue
                 if not self.auth():
                     return
+                last_frame=time.monotonic()
                 frame = ''.join(f'data: {name}\n\n' for name in topics) or ': heartbeat\n\n'
                 self.wfile.write(frame.encode())
         except (OSError, sqlite3.Error):
@@ -226,6 +240,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,{'threadId':tid if allowed else device.home,'scoped':True})
                 if not allowed: return self.error(403,'此设备未获准访问该对话')
                 desk=desks.get(tid)
+                if path=='/api/collab':
+                    return self.send(200,collab.check(desk))
+                if path=='/api/jobs':
+                    collab.sync(desk)
                 if path=='/api/events': return self.stream(desk)
                 if path=='/api/history':
                     status,payload,tag=desk.history_response(self.headers.get('If-None-Match'),self.headers.get('X-Desk-Delta')=='1')
@@ -279,18 +297,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(409,str(exc))
                 except Exception:
                     return self.error(503,'暂时无法读取 Mac 对话，原页面已保留')
-            if route.path not in ('/api/docs','/api/jobs'):
+            if route.path not in ('/api/docs','/api/jobs','/api/collab'):
                 return self.error(404,'路径不存在')
             # v0.4 clients can write only to their home. After the first
             # refresh, every write must explicitly name its destination.
             if tid != data.get('threadId') or (tid is None and desks.has_switched(device)):
                 return self.error(409,'页面与提交的会话不一致，请刷新网页后重试')
             desk=desks.get(tid or device.home)
+            if route.path=='/api/collab':
+                if not tid:
+                    return self.error(409,'请指定当前对话')
+                notes=[] if data.get('action')=='withdraw' else check_notes(dict(data,kind='batch'))[1]
+                try:
+                    row=collab.handoff(desk,data,notes)
+                except (ValueError,RuntimeError,OSError) as exc:
+                    return self.error(409,str(exc)[:250])
+                desk.notify('jobs')
+                return self.send(200,job_dict(row))
             if route.path=='/api/docs':
                 id_=data.get('id')
                 if not valid_id(id_):raise ValueError('草稿编号无效')
                 with desk.db() as c:
                     c.execute('BEGIN IMMEDIATE')
+                    locked=collab.active(c)
+                    if locked and (id_ in json.loads(locked['refs']) or id_=='summary-round-'+str(locked['round'])):
+                        return self.error(409,'本轮已交接，请先撤回再编辑')
                     old=c.execute('SELECT version FROM docs WHERE id=?',(id_,)).fetchone()
                     if int(data.get('version',0))!=(old['version'] if old else 0):
                         return self.error(409,'另一设备已更新此批注')
@@ -309,6 +340,7 @@ class Handler(BaseHTTPRequestHandler):
                 if kind == 'question' and ('round' in data or 'summary' in data):
                     raise ValueError('独立答疑没有批次轮次和总说明')
                 summary = summary.strip()
+                if kind=='batch': collab.sync(desk)
                 with desk.db() as c:
                     c.execute('BEGIN IMMEDIATE')
                     old=c.execute('SELECT * FROM jobs WHERE id=?',(id_,)).fetchone()
@@ -317,10 +349,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self.error(409,'已有批注已提交，请刷新回执')
                     round_number = None
                     if kind == 'batch':
-                        round_number = c.execute("""
-                            SELECT COALESCE(MAX(round),0)+1 FROM jobs
-                            WHERE kind='batch' AND status!='failed'
-                        """).fetchone()[0]
+                        if collab.active(c):
+                            return self.error(409,'请先在 Mac 发送或撤回当前交接')
+                        round_number = collab.next_round(c)
                         if expected_round is not None and expected_round != round_number:
                             return self.send(409,{'error':'批注轮次已变化，请刷新后确认发送','round':round_number})
                     c.execute("""

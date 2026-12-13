@@ -6,6 +6,7 @@ import { createConversation, renderMessageBody } from './conversation.js'
 import { createDrawing, drawingPNG, hasDrawing } from './drawing.js'
 import { createSketchExpansion } from './sketch-expand.js'
 import { read, write, entries } from './store.js'
+import { handoffState, renderCollab, showSetup } from './collab.js'
 const $ = (id) => document.getElementById(id)
 const sketchExpansion = createSketchExpansion($('sketch'), $('expand-sketch'))
 const uuid = () => {
@@ -167,6 +168,9 @@ let thread = '',
   polling = false,
   watermark = 0
 const localKey = (k) => 'pencil.' + thread + '.' + k
+let dual=localStorage.getItem('pencil.dual')==='on', checking=false, handoffWarning=''
+const handoff=()=>handoffState(jobs,localStorage.getItem(localKey('dismissedHandoff')))
+const frozen=()=>!!handoff().active
 function toast(str) {
   $('toast').textContent = str
   $('toast').hidden = false
@@ -360,7 +364,7 @@ const conversation = createConversation($('reader'), {
     createdHere.push(n.id)
     save(n.id, n)
     renderNotes()
-    if ($('auto-expand').checked) {
+    if (!dual && $('auto-expand').checked) {
       openEditor(n.id, rect)
       if (matchMedia('(any-pointer: coarse)').matches) showTypingEntry(true)
     }
@@ -385,7 +389,7 @@ function annotationGroups() {
   const byId = new Map(all.map((n) => [n.id, n]))
   const sent = new Set()
   const history = [...jobs.values()]
-    .filter((j) => j.kind === 'batch' && j.status !== 'failed')
+    .filter((j) => (j.kind === 'batch' && j.status !== 'failed') || (j.kind==='collab' && j.status==='done'))
     .sort((a, b) => (a.created || 0) - (b.created || 0))
     .map((job, i) => {
       const round = job.round === undefined ? i + 1 : job.round
@@ -420,6 +424,9 @@ function sealed(n) {
 }
 function label(n) {
   const j = related(n)
+  if (j?.kind==='collab' && j.status==='ready') return '等待 Mac 发送'
+  if (j?.kind==='collab' && j.status==='claimed') return '已关联'
+  if (j?.kind==='collab' && j.status==='failed') return '草稿'
   if (!j) return n.kind === 'question' ? '待提问' : '草稿'
   if (j.status === 'failed') return '发送失败'
   if (j.status === 'uncertain') return '待核对'
@@ -435,7 +442,7 @@ function renderNotes() {
   const all = [...history.flatMap((g) => g.items), ...draft, ...questions]
   conversation.setNotes(all.filter((n) => n.anchor))
   conversation.setFreeStrokes(all.flatMap(n=>n.strokes || []))
-  $('note-count').textContent = all.length
+  $('note-count').textContent = dual ? draft.length : all.length
   const list = $('note-list')
   list.replaceChildren()
   function addItem(n, into) {
@@ -479,7 +486,7 @@ function renderNotes() {
     for (const n of entries) addItem(n, section)
     list.append(section)
   }
-  group('第 ' + round + ' 轮 · 待发', draft, 'draft-group', '')
+  group('第 ' + round + ' 轮 · ' + (frozen()?'已交接':'待发'), draft, 'draft-group', '')
   if (!draft.length) list.lastChild.append(empty('尚无普通批注'))
   for (const g of [...history].reverse())
     group(g.round ? '第 ' + g.round + ' 轮' : '发送记录待核对', g.items, 'history-group', g.summary)
@@ -522,9 +529,12 @@ function closeSummary() {
 }
 function refreshSend() {
   refreshHistory()
-  const count = pending().length
+  const draft=pending()
+  const count = draft.length
   $('send-main').textContent = count ? '发送批注 (' + count + ')' : '发送批注'
   $('send-main').disabled = mode || !count || busy
+  renderCollab({dual,state:handoff(),mode,page,draft,busy,checking:checking||initial,
+    summary:!!summaryText().trim(),warning:handoffWarning})
 }
 function updateNote(change) {
   if (!opened) return
@@ -567,6 +577,7 @@ function setPage(p) {
   refreshJump()
   if (p === 'sketch' && !sketchWidget) mountSketch()
   localStorage.setItem(localKey('page'), p)
+  refreshSend()
 }
 function mountSketch() {
   sketchWidget?.destroy()
@@ -603,7 +614,7 @@ function openEditor(id, rect, focusComment = false) {
   $('editor').hidden = false
   renderEditor(true)
   positionEditor()
-  if (focusComment) focusDraftComment(id)
+  if (focusComment && (!dual || n.kind==='question')) focusDraftComment(id)
 }
 function closeEditor() {
   commentVoice.close()
@@ -712,7 +723,11 @@ function renderEditor(recreate) {
       : '第 ' + displayed.round + ' 轮 · ' + displayed.index
     : ''
   $('editor').classList.toggle('question-editor', q)
-  $('editor-title').textContent = q ? '问题批注' : '普通批注'
+  const paired = dual && !q && (!locked || job?.kind==='collab')
+  $('editor-title').textContent = q ? '问题批注' : paired ? '协作批注' : '普通批注'
+  document.querySelector('.editor-compose').hidden = paired && !n.text
+  $('mac-tip').hidden = !paired || locked
+  $('mac-tip').textContent = '在 Mac 的 Codex 输入框用 '+(displayed?.index||'')+'. 写说明。'
   renderAnchor(n, recreate)
   $('normal-kind').setAttribute('aria-pressed', !q)
   $('question-kind').setAttribute('aria-pressed', q)
@@ -768,7 +783,7 @@ function renderEditor(recreate) {
       .then((url) => (img.src = url))
       .catch(() => {})
   }
-  $('answer-area').hidden = !job || (!q && !['failed', 'uncertain'].includes(job.status))
+  $('answer-area').hidden = !job || job.kind==='collab' || (!q && !['failed', 'uncertain'].includes(job.status))
   $('answer-area').querySelector('h3').textContent = q
     ? job?.result?.mode === 'fork'
       ? '关联分支的回答'
@@ -791,20 +806,25 @@ function hideRail() {
   $('rail').classList.remove('open')
   $('rail-shade').hidden = true
 }
-function showMainReview() {
-  const { draft: all, round } = annotationGroups()
+function showMainReview(viewOnly=false) {
+  const { draft, round } = annotationGroups()
+  const all = viewOnly ? handoff().job.refs.map(id=>draft.find(n=>n.id===id)).filter(Boolean) : draft
   if (!all.length) return
   closeSummary()
   const summary = summaryText(round).trim()
   try {
     for (const n of all) if (n.kind==='free') n.groups=conversation.inspectFree(n.strokes)
   } catch (e) { return toast(e.message) }
-  reviewedBatch = { notes: all, round, summary }
+  reviewedBatch = { notes: all, round, summary, viewOnly, paired:dual }
   const ready=()=>{
     if (reviewedBatch?.notes===all)
       $('confirm-review').disabled=busy || all.some(n=>n.groups?.some(g=>!g.ready))
   }
-  $('review-title').textContent = '发送第 ' + round + ' 轮批注'
+  $('review-title').textContent = (dual?'协作 · ':'发送')+'第 ' + round + ' 轮批注'
+  $('review-hint').textContent=viewOnly?'等待 Mac 发送。需要修改时请先撤回交接。':
+    dual?'核对自由标画后暂存，最后在 Mac 的 Codex 里发送。':'核对批注和自由标画后，一起发给 Mac 上的 Codex。'
+  $('confirm-review').hidden=viewOnly
+  $('confirm-review').textContent=dual?'交给 Mac':'确认发送'
   $('review-summary').hidden = !summary
   $('review-summary').textContent = summary
   $('review-list').replaceChildren()
@@ -813,7 +833,8 @@ function showMainReview() {
       const heading=document.createElement('h3')
       heading.textContent='自由标画'
       $('review-list').append(heading)
-      reviewFree($('review-list'),n.groups,ready)
+      if (viewOnly) $('review-list').append(empty('已随本轮交接，可在原文查看笔迹。'))
+      else reviewFree($('review-list'),n.groups,ready)
       continue
     }
     const el = document.createElement('div')
@@ -849,6 +870,7 @@ function showMainReview() {
   }
   ready()
   $('review').showModal()
+  return reviewedBatch
 }
 async function toPayload(n) {
   if (n.kind==='free') return freePayload(n)
@@ -934,17 +956,124 @@ async function sendNotes(kind, batch, meta = {}) {
     renderNotes()
   }
 }
+function syncHandoff() {
+  const state=handoff()
+  if (state.active) {
+    dual=true
+    if (page!=='read') setPage('read')
+  }
+  if (dual && (state.active || state.done) && mode) setMode(false)
+}
+function toggleDual(value) {
+  closeEditor()
+  closeSummary()
+  dual=value
+  handoffWarning=''
+  localStorage.setItem('pencil.dual',dual?'on':'off')
+  if (handoff().done) localStorage.setItem(localKey('dismissedHandoff'),handoff().job.id)
+  setMode(dual)
+  renderNotes()
+}
+async function enableDual(){
+  if(checking || busy || switching || initial || frozen()) return
+  checking=true
+  $('check-hook').disabled=true
+  const started=epoch
+  refreshSend()
+  try {
+    const state=await request('collab')
+    if(started!==epoch || frozen()) return
+    if(!state.ready) return showSetup(state)
+    $('collab-setup').close()
+    toggleDual(true)
+  } catch(e){
+    if(started===epoch) showSetup({message:e.message || '请检查 Mac 连接后重新检测'})
+  } finally {
+    checking=false
+    $('check-hook').disabled=false
+    refreshSend()
+  }
+}
+function checkActions(){
+  if (conversation.hasGesture()) return '请先创建批注或撤回当前圈画'
+  if (busy || switching || photoImports || drawingInProgress() || sketchWidget?.isImporting() || inkWidget?.isImporting())
+    return '正在保存，请稍后再试'
+}
+async function transfer({notes:batch,round,summary}={}) {
+  const problem=checkActions()
+  if(problem) return toast(problem)
+  const {job,ready,claimed}=handoff()
+  if(claimed || (!ready && !batch?.length)) return
+  const withdraw=!batch
+  if (withdraw!==!!ready) return toast('交接状态已改变，请核对')
+  busy=true
+  handoffWarning=''
+  $('workbench').inert=true
+  $('confirm-review').disabled=true
+  refreshSend()
+  try {
+    let data
+    if (withdraw) {
+      data={action:'withdraw',id:job.id}
+    } else {
+      await saveBeforeSwitch()
+      const latest=annotationGroups()
+      if (latest.round!==round || latest.draft.length!==batch.length || summaryText(round).trim()!==summary ||
+          batch.some((n,i)=>n.id!==latest.draft[i].id || n.strokes!==latest.draft[i].strokes ||
+            n.drawing!==latest.draft[i].drawing || n.text!==latest.draft[i].text ||
+            n.photos!==latest.draft[i].photos))
+        throw new Error('草稿刚刚更新，请核对后重新交接')
+      const versions=Object.fromEntries(batch.map(n=>[n.id,docs.get(n.id).version]))
+      const payload=await Promise.all(batch.map(toPayload))
+      data={action:'stage',id:uuid(),round,summary,notes:payload,versions}
+    }
+    const receipt=await request('collab',data)
+    jobs.set(receipt.id,receipt)
+    await write(localKey('jobs'),[...jobs.values()]).catch(()=>{})
+    if (withdraw) {
+      setMode(true)
+      toast('已撤回，Mac 输入框中的文字保持不变')
+    } else {
+      syncHandoff()
+    }
+  } catch(e){
+    await pollJobs().catch(()=>{})
+    if(!frozen()) {
+      handoffWarning=e.message || '暂时无法确认交接，请检查 Mac 连接'
+      if (handoffWarning.includes('Hook') || handoffWarning.includes('UserPromptSubmit'))
+        showSetup(await request('collab').catch(()=>({message:handoffWarning})))
+    } else toast(e.message || '请核对当前状态')
+  } finally {
+    busy=false
+    $('workbench').inert=false
+    if($('review').open) $('review').close()
+    syncHandoff()
+    renderNotes()
+  }
+}
 async function pollJobs() {
   const started=epoch
+  const previous=handoff()
   const result = await request('jobs')
   if (started!==epoch) return
   const before = opened ? JSON.stringify(related(note(opened) || {})) : ''
   let changed = false
   for (const j of result) {
+    // An older in-flight GET may return after staging, withdrawal or completion.
+    const old=jobs.get(j.id)
+    if (old?.kind==='collab' && (['failed','done'].includes(old.status) ||
+        (old.status==='claimed' && j.status==='ready'))) continue
     if (JSON.stringify(jobs.get(j.id)) !== JSON.stringify(j)) changed = true
     jobs.set(j.id, j)
   }
+  syncHandoff()
   if (changed) {
+    const now=handoff()
+    if (previous.active && !now.active) {
+      if ($('review').open) $('review').close()
+      if (now.done) redoStack.length=freeUndo.length=freeRedo.length=0
+      else if (dual) setMode(true)
+    }
     write(localKey('jobs'), [...jobs.values()]).catch(() => {})
     renderNotes()
     if (opened && before !== JSON.stringify(related(note(opened) || {}))) renderEditor(true)
@@ -1178,7 +1307,8 @@ function installWorkspace(result, next) {
     for (const [id,record] of next.docs) docs.set(id,record)
     for (const job of next.jobs) jobs.set(job.id,job)
     rememberThread()
-    setMode(false)
+    handoffWarning=''
+    setMode(dual && !frozen() && !handoff().done)
     setPage('read')
   }
   if (changed || historyTag!==tag || !messages.length) {
@@ -1187,7 +1317,7 @@ function installWorkspace(result, next) {
   }
   if (changed) {
     renderNotes()
-    if (next.page==='sketch') setPage('sketch')
+    if (next.page==='sketch' && !frozen()) setPage('sketch')
     write(localKey('jobs'),next.jobs).catch(()=>{})
   }
   if (!result.fromCache)
@@ -1264,8 +1394,9 @@ async function start() {
     renderNotes()
     initial = false
     refreshControl=setupRefresh(refreshThread)
-    setPage(localStorage.getItem(localKey('page')) === 'sketch' ? 'sketch' : 'read')
-    setMode(false)
+    syncHandoff()
+    setPage(!frozen() && localStorage.getItem(localKey('page')) === 'sketch' ? 'sketch' : 'read')
+    setMode(dual && !frozen() && !handoff().done)
     connectUpdates()
   } catch (e) {
     gate(e.message || '请扫描 Mac 上的配对二维码')
@@ -1326,7 +1457,20 @@ for (const button of $('mark-tools').querySelectorAll('button')) {
 }
 $('auto-expand').onchange = () => localStorage.setItem('pencil.autoExpand',$('auto-expand').checked?'on':'off')
 $('create-note').onclick = () => conversation.createNote()
+$('dual').onclick=()=>{
+  const problem=checkActions()
+  if(problem) return toast(problem)
+  if(dual) toggleDual(false)
+  else enableDual()
+}
+$('check-hook').onclick=enableDual
+$('skip-hook').onclick=()=>{
+  $('collab-setup').close()
+  if(dual && !frozen()) toggleDual(false)
+}
 $('mode').onclick = () => {
+  if (dual && handoff().ready) return showMainReview(true)
+  if (frozen()) return
   if (mode && conversation.hasGesture()) {
     if (freeMode && conversation.count()) $('mark-tools').querySelector('[data-tool=auto]').click()
     return toast('还有未创建的普通批注，请先创建批注或撤回')
@@ -1345,10 +1489,27 @@ $('summary-text').oninput = () => {
 $('summary-editor').onkeydown = (e) => {
   if (e.key === 'Escape') closeSummary()
 }
-$('send-main').onclick = showMainReview
+$('send-main').onclick = () => {
+  if (!dual) return showMainReview()
+  const state=handoff()
+  if (state.ready) return transfer()
+  if (state.done) {
+    localStorage.setItem(localKey('dismissedHandoff'),state.job.id)
+    setMode(true)
+    renderNotes()
+    return
+  }
+  const problem=checkActions()
+  if(problem) return toast(problem)
+  if(state.active) return
+  const {draft,round}=annotationGroups()
+  if (draft.some(n=>n.kind==='free')) return showMainReview()
+  return transfer({notes:draft,round,summary:summaryText(round).trim()})
+}
 $('cancel-review').onclick = () => $('review').close()
 $('confirm-review').onclick = () => {
-  if (!reviewedBatch) return
+  if (!reviewedBatch || reviewedBatch.viewOnly) return
+  if (reviewedBatch.paired) return transfer(reviewedBatch)
   const { notes, round, summary } = reviewedBatch
   sendNotes('batch', notes, { round, summary })
 }
@@ -1409,13 +1570,16 @@ $('delete-note').onclick = () => {
   }
 }
 $('attach-sketch').onclick = () => {
+  if (frozen() || busy) return
   if (conversation.hasGesture()) return toast('请先回到对话，创建批注或撤回未完成的笔迹')
   const drawing = sketchWidget?.value()
   if (!hasDrawing(drawing)) {
     toast('请先画一笔或选择背景图片')
     return
   }
-  const id = uuid()
+  if (dual && handoff().done) localStorage.setItem(localKey('dismissedHandoff'),handoff().job.id)
+  const prior=dual && pending().find(n=>n.sharedSketch)
+  const id = prior?.id || uuid()
   save(id, {
     id,
     type: 'note',
@@ -1423,11 +1587,19 @@ $('attach-sketch').onclick = () => {
     created: Date.now(),
     text: '',
     photos: [],
+    ...(prior ? note(id) : {}),
+    ...(dual ? {sharedSketch:true} : {}),
     drawing,
   })
   setPage('read')
-  setMode(false)
+  setMode(dual)
   renderNotes()
+  if (dual) {
+    if (!prior) createdHere.push(id)
+    redoStack.length=0
+    refreshHistory()
+    return toast('草图已'+(prior?'更新':'加入本轮')+' · 第 '+pending().find(n=>n.id===id).index+' 项')
+  }
   openEditor(id, null)
 }
 $('menu').onclick = () => {

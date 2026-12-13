@@ -12,14 +12,30 @@ from uuid import uuid4
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import server
+from bridge import Bridge
+from pencil_hook import receive
 
 a,b = str(uuid4()), str(uuid4())
 current = a
+trusted = False
+busy = False
 
 
 class FakeCodex:
     def __init__(self, tid, folder):
         self.tid = tid
+        self.log = folder/'session.jsonl'
+        self.log.touch()
+        self.prepare = Bridge(tid,folder).prepare
+
+    def check_collab(self):
+        return dict(ready=trusted,reason='trust')
+
+    def handoff_cursor(self):
+        if busy:
+            raise ValueError('Mac 还有消息在排队')
+        s=self.log.stat()
+        return dict(path=str(self.log),inode=s.st_ino,offset=s.st_size,last='old')
 
     def history(self):
         name = 'A' if self.tid == a else 'B'
@@ -48,6 +64,21 @@ with tempfile.TemporaryDirectory() as folder, server.ThreadingHTTPServer(('127.0
     threading.Thread(target=http.serve_forever,daemon=True).start()
     print(json.dumps(dict(port=server.port,a=a,b=b,code=code)),flush=True)
     for line in sys.stdin:
-        current = a if line.strip()=='A' else b
+        cmd=line.strip()
+        if cmd=='review':
+            trusted=True
+        elif cmd in ('busy','idle'):
+            busy=cmd=='busy'
+        elif cmd=='send':
+            tid=str(uuid4())
+            log=server.desks.get(current).adapter.log
+            result=receive(dict(session_id=current,hook_event_name='UserPromptSubmit',turn_id=tid,
+                                prompt='1. 放大',transcript_path=str(log)),Path(folder))
+            print(json.dumps(result),flush=True)
+            with log.open('a') as file:
+                print(json.dumps(dict(type='event_msg',payload=dict(type='task_complete',turn_id=tid,
+                                                                     last_agent_message='好'))),file=file)
+        else:
+            current = a if cmd=='A' else b
         print('ready',flush=True)
     http.shutdown()

@@ -14,6 +14,7 @@ import shutil
 import shlex
 import sqlite3
 import read_note
+import setup_hook
 import stat
 import subprocess
 import threading
@@ -603,6 +604,28 @@ class Bridge:
             except (BridgeError, OSError, ValueError, KeyError):
                 pass
             stop.wait(5)
+
+    def check_collab(self):
+        with _RPC() as rpc:
+            cwd = self.cwd or rpc.call('thread/read',{'threadId':self.thread_id})['thread'].get('cwd')
+            return setup_hook.check(rpc, cwd or Path.cwd())
+
+    def handoff_cursor(self):
+        """A second app-server can report notLoaded while Desktop is still working."""
+        with _RPC() as rpc:
+            target = {'threadId':self.thread_id}
+            thread = rpc.call('thread/read',target)['thread']
+            if thread['status']['type'] not in ('idle','notLoaded') or not thread.get('path'):
+                raise ValueError('Mac 正在处理消息或暂时无法确认状态，请稍后再交接')
+            path = Path(thread['path']).resolve()
+            stat = path.stat()
+            last = next(_turns(rpc,thread,sortDirection='desc',limit=1),None)
+            if (not last or last.get('status') not in ('completed','failed','interrupted')
+                    or not last.get('completedAt')):
+                raise ValueError('Mac 的上一轮尚未确认结束，可以继续标画，稍后再交接')
+            if rpc.call('thread/queue/list',dict(target,limit=1))['data']:
+                raise ValueError('Mac 还有消息在排队，请等队列清空再交接')
+            return dict(path=str(path), inode=stat.st_ino, offset=stat.st_size, last=last['id'])
 
     def history(self):
         with _RPC() as rpc:

@@ -12,6 +12,7 @@ from uuid import UUID
 from weakref import WeakValueDictionary
 
 from bridge import Bridge
+from handoff_gate import HandoffGate
 
 POOL = ThreadPoolExecutor(max_workers=4)
 
@@ -24,9 +25,10 @@ def database(path):
 
 
 class Workspace:
-    def __init__(self, path, adapter):
+    def __init__(self, path, adapter, gate):
         self.path = path
         self.adapter = adapter
+        self.gate = gate
         self.events = threading.Condition()
         self.versions = {'history':0, 'jobs':0, 'docs':0}
         self.history_lock = threading.Lock()
@@ -177,7 +179,9 @@ class Workspaces:
         self.lock = threading.Lock()
         self.live = WeakValueDictionary()
         self.recent = deque(maxlen=3)
+        self.gate = HandoffGate(root)
         default = self.get(home)
+        self.gate.refresh()
         self.devices = root/'devices.sqlite3'
         with database(self.devices) as c:
             c.executescript("""
@@ -202,7 +206,7 @@ class Workspaces:
             if desk is None:
                 folder = self.home_dir if tid == self.home else self.root/tid
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-                desk = Workspace(folder/'desk.sqlite3', self.factory(tid, folder))
+                desk = Workspace(folder/'desk.sqlite3', self.factory(tid, folder), self.gate)
                 self.live[tid] = desk
             if desk in self.recent:
                 self.recent.remove(desk)

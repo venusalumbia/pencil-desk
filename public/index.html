@@ -12,12 +12,14 @@
     <link rel="stylesheet" href="conversation.css" />
     <link rel="stylesheet" href="drawing.css" />
     <link rel="stylesheet" href="sketch-expand.css" />
+    <link rel="stylesheet" href="collab.css" />
   </head>
   <body>
     <div id="workbench">
       <header class="top">
         <div class="brand"><span class="brandmark" aria-hidden="true">✎</span>擘画师</div>
         <span class="brandline"></span><span class="subbrand">Codex 批注台</span>
+        <button type="button" role="switch" id="dual" aria-checked="false" disabled>双端协作<span aria-hidden="true"></span></button>
         <div class="navtabs" aria-label="工作视图">
           <button id="read-tab" aria-pressed="true">对话</button
           ><button id="sketch-tab" aria-pressed="false">草图</button>
@@ -42,7 +44,7 @@
             <div id="outline"></div>
           </section>
           <section>
-            <h3>我的批注 <span id="note-count">0</span></h3>
+            <h3><span id="note-heading">我的批注</span> <span id="note-count">0</span></h3>
             <div id="note-list"></div>
           </section>
           <div class="railfoot" id="save-state">草稿随编辑保存</div>
@@ -59,6 +61,9 @@
                 总说明</button
               ><button class="primary" id="send-main" disabled>发送批注</button>
             </div>
+          </div>
+          <div id="handoff-status" role="status" hidden>
+            <strong></strong><span></span>
           </div>
           <div id="gesture-help" hidden>
             <div id="mark-tools" class="navtabs" role="group" aria-label="标画工具">
@@ -149,6 +154,7 @@
           <button type="button" id="start-typing" aria-controls="comment" hidden>轻点键入意见，或在下方手写、画图…</button>
         </div>
         <div class="editor-body">
+          <p id="mac-tip" hidden>在 Mac 的 Codex 输入框按编号写说明。</p>
           <blockquote id="quote"></blockquote>
           <details id="anchor-preview" hidden>
             <summary>查看圈选区域</summary>
@@ -197,9 +203,20 @@
           ></textarea>
         </div>
       </section>
+      <dialog id="collab-setup" aria-labelledby="setup-title">
+        <h2 id="setup-title">在 Mac 启用双端协作</h2>
+        <p id="setup-reason" role="status"></p>
+        <ol>
+          <li id="install-hook">在 Mac 的擘画师目录中，运行 <code>python3 setup_hook.py install</code>。</li>
+          <li>打开 Codex 的「设置 → Hooks」，或在 Codex CLI 输入 <code>/hooks</code>。</li>
+          <li>展开 UserPromptSubmit，核对以 <code>pd_idle=</code> 开头的擘画师命令及脚本路径。旧版已信任也需重新审核这条新命令。确认后点「重新检测」。</li>
+        </ol>
+        <p>Hook 会在你发送消息时查找当前对话的待发批注。独立批注无需设置。</p>
+        <footer><button class="btn" id="skip-hook">先用独立批注</button><button class="primary" id="check-hook">重新检测</button></footer>
+      </dialog>
       <dialog id="review">
         <h2 id="review-title">发送到主对话</h2>
-        <p>核对批注和自由标画后，一起发给 Mac 上的 Codex。</p>
+        <p id="review-hint">核对批注和自由标画后，一起发给 Mac 上的 Codex。</p>
         <blockquote id="review-summary" hidden></blockquote>
         <div id="review-list"></div>
         <footer>
