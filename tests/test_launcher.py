@@ -7,6 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import launcher
 
 ROOT = Path(__file__).resolve().parents[1]
 FIRST_THREAD = "00000000-0000-4000-8000-000000000002"
@@ -15,6 +18,17 @@ OTHER_THREAD = "00000000-0000-4000-8000-000000000001"
 
 @unittest.skipUnless(sys.platform == "darwin", "uses macOS process tools")
 class LauncherTest(unittest.TestCase):
+    def test_waits_for_the_managed_listener_after_process_exit(self):
+        record = {"pid": 123, "thread": FIRST_THREAD}
+        with patch.object(launcher, "alive", side_effect=[True, False]), \
+             patch.object(launcher.os, "kill") as terminate, \
+             patch.object(launcher, "save_record"), \
+             patch.object(launcher, "port_used", side_effect=[True, True, False]) as busy, \
+             patch.object(launcher.time, "sleep"):
+            launcher.stop(record)
+            terminate.assert_called_once_with(record["pid"], launcher.signal.SIGTERM)
+            self.assertEqual(busy.call_count, 3)
+
     def test_start_reopen_switch_stop_and_port_collision(self):
         with tempfile.TemporaryDirectory(prefix="desk-launcher-") as folder:
             work = Path(folder)

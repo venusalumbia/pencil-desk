@@ -62,6 +62,12 @@ def stop(record):
             time.sleep(0.1)
         else:
             raise RuntimeError("服务仍在退出，请稍后再试。")
+        # The macOS process can vanish just before its listening socket closes.
+        # Only wait after stopping our own instance. start() still refuses to
+        # take over a port that remains occupied.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and port_used():
+            time.sleep(0.05)
     save_record({"thread": record.get("thread")})
 
 
@@ -165,7 +171,7 @@ def main():
             stop(record)
         if not args.restart and alive(record):
             if record.get("thread") != thread:
-                raise RuntimeError(f"批注台当前绑定 {record.get('thread')}。使用 --restart --thread {thread} 切换。")
+                raise RuntimeError("批注台已在运行。请在 Mac 打开目标对话，在 iPad 点 ⟳ 切换。如需更改新设备的初始对话，可用 --restart --thread 指定。")
             if not healthy(record["pid"]):
                 raise RuntimeError("批注台进程正在运行，但配对服务未就绪。使用 --restart 重启。")
         else:
