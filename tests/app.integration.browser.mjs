@@ -1046,9 +1046,9 @@ test('grouped marks: edge snap, braces, undo, settings, badges, one payload',asy
     await $('[data-tool="free"]').tap()
     await pen([[a.x+420,a.y],[a.x+460,a.y+32]])
     await pen([[a.x+460,a.y],[a.x+420,a.y+32]])
-    assert.match(await create.innerText(),/2 笔/)
-    await create.tap()
-    await $('.pd-main-pin').nth(2).waitFor()
+    assert.ok(await create.isHidden())
+    await $('.pd-free-stroke').nth(1).waitFor({state:'attached'})
+    assert.equal(await $('.pd-main-pin').count(),2)
     await $('#mark-tools [data-tool="line"]').tap()
     for (const index of [2,3]) {
       const line=await $('ol li').nth(index).evaluate(el=>{
@@ -1060,13 +1060,15 @@ test('grouped marks: edge snap, braces, undo, settings, badges, one payload',asy
       await pen([[line.x+1,line.bottom+1],[line.right+5,line.bottom+1]])
     }
     await create.tap()
-    await $('.pd-main-pin').nth(3).waitFor()
+    await $('.pd-main-pin').nth(2).waitFor()
     await $('#mode').tap()
     await $('#send-main').tap()
     await $('#confirm-review').tap()
     await page.waitForFunction(()=>!document.querySelector('#review').open)
-    const [vertical,free,lines]=submissions[1].notes
+    const [vertical,lines,free]=submissions[1].notes
     assert.equal(vertical.locator.kind,'lines')
+    assert.equal(free.freeInk,true)
+    assert.equal(lines.index,2)
     assert.equal(free.images.length,1)
     const dimensions=await page.evaluate(async src=>{
       const img=new Image()
@@ -1166,6 +1168,182 @@ test('line tool previews and saves the same snapped Pencil endpoints without dis
     const ink = await $('[data-note-ink]').evaluateAll(paths=>paths.map(p=>p.getAttribute('d').match(/-?[\d.]+/g).map(Number)))
     assert.deepEqual(ink,[horizontal,vertical,diagonal])
   } finally {
+    await browser.close()
+    server.close()
+  }
+})
+
+test('free ink: central check, separate cross, handwritten formula, review and persistence',async () => {
+  const engine = process.env.TEST_BROWSER || 'chromium'
+  const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const {server,submissions}=fixture()
+  const old=history.messages[1]
+  const source='前一句保留。**中间这句话采纳**。末句不选。\n\n1. 拒绝此项\n2. 无关内容不上传\n\n下面是一个公式'
+  history.messages[1]={...old,text:source,images:[]}
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+  const browser=await engines[engine].launch({executablePath:engine==='chromium'?process.env.CHROME_BIN:undefined})
+  try {
+    const page=await browser.newPage({viewport:{width:1100,height:774},hasTouch:true,isMobile:true})
+    const errors=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    page.setDefaultTimeout(4600)
+    const $=s=>page.locator(s)
+    await page.goto('http://127.0.0.1:'+server.address().port)
+    const text=$('.pd-message-body strong')
+    await text.waitFor()
+    const free=$('#mark-tools [data-tool=free]')
+    await $('#mode').tap()
+    await free.tap()
+    assert.ok(await $('#create-note').isHidden())
+    async function draw(points,kind='pen') {
+      await text.evaluate((el,{points,kind})=>{
+        const pen=(type,[clientX,clientY])=>el.dispatchEvent(new PointerEvent(type,{
+          bubbles:true,cancelable:true,pointerId:7,isPrimary:true,button:0,pointerType:kind,clientX,clientY
+        }))
+        pen('pointerdown',points[0])
+        points.slice(1).forEach(p=>pen('pointermove',p))
+        pen('pointerup',points.at(-1))
+      },{points,kind})
+    }
+    const r=await text.boundingBox(), x=r.x+30,y=r.y
+    await draw([[x,y],[x+30,y]],'touch')
+    assert.equal(await $('.pd-free-stroke').count(),0)
+    await draw([[x,y+9],[x+7,y+19],[x+28,y-2]])
+    const row=await $('ol li').first().boundingBox()
+    const a=row.x-39,b=row.y+2
+    await draw([[a,b],[a+20,b+20]])
+    await draw([[a+20,b],[a,b+20]])
+    await $('#undo-annotation').tap()
+    await page.waitForFunction(()=>document.querySelectorAll('.pd-free-stroke').length===2)
+    await $('#redo-annotation').tap()
+    await $('.pd-free-stroke').nth(2).waitFor({state:'attached'})
+    await $('#free-eraser').tap()
+    await draw([[x+3,y+12],[x+5,y+14]])
+    await page.waitForFunction(()=>document.querySelectorAll('.pd-free-stroke').length===2)
+    await $('#undo-annotation').tap()
+    await $('#free-pen').tap()
+    assert.ok(await $('#editor').isHidden())
+    assert.equal(await $('.pd-note-pin').count(),0)
+    await $('#mode').tap()
+    await $('#send-main').tap()
+    assert.deepEqual(await $('.free-choice').evaluateAll(nodes=>nodes.map(n=>n.value)),['accept','reject'])
+    assert.ok((await $('#review-list').innerText()).includes('中间这句话采纳'))
+    await $('.free-choice').first().selectOption('image')
+    await $('.free-crop').first().waitFor()
+    await $('#cancel-review').tap()
+    await page.reload()
+    await $('.pd-free-stroke').nth(2).waitFor({state:'attached'})
+    await $('#mode').tap()
+    await free.tap()
+    const f=await $('.pd-message-body p').last().boundingBox()
+    const u=f.x+180,v=f.y
+    await draw([[u-14,v],[u-14,v+20]])
+    await draw([[u,v],[u+20,v+20]])
+    await draw([[u+20,v],[u,v+20]])
+    await draw([[u+31,v],[u+40,v],[u+30,v+20],[u+41,v+20]])
+    await $('#mode').tap()
+    const start=Date.now()
+    await $('#send-main').tap()
+    await $('.free-crop').first().waitFor()
+    await screenshot(page,'free-review')
+    await $('#confirm-review').tap()
+    await page.waitForFunction(()=>!document.querySelector('#review').open)
+    const n=submissions[0].notes[0]
+    assert.equal(n.freeInk,true)
+    assert.deepEqual(n.targets.map(t=>t.intent),['accept','reject','image'])
+    assert.equal(n.images.length,1)
+    assert.ok(n.text.includes('采纳') && n.text.includes('不采纳'))
+    assert.doesNotMatch(JSON.stringify(n),/前一句保留|末句不选|无关内容不上传/)
+    assert.equal(n.targets[0].sourceRef.ranges.map(r=>source.slice(...r)).join(''),'中间这句话采纳。')
+    assert.match(n.targets[1].quote,/拒绝此项/)
+    console.log('fixture review+submit ms / image chars / non-image JSON chars',Date.now()-start,n.images[0].length,JSON.stringify({...n,images:[]}).length)
+    assert.deepEqual(errors,[])
+  } finally {
+    history.messages[1]=old
+    await browser.close()
+    server.close()
+  }
+})
+
+test('free ink: long reply, connected arrow, isolated words and symbol-only payload',async()=>{
+  const engines=await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine=process.env.TEST_BROWSER || 'chromium'
+  const {server,submissions}=fixture()
+  const old=history.messages[1]
+  const source=Array.from({length:100},(_,i)=>'第'+i+'段。保留这一项。'+'不相关的背景文字'.repeat(5)).join('\n\n')
+  history.messages[1]={...old,text:source,images:[]}
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+  const browser=await engines[engine].launch({executablePath:engine==='chromium'?process.env.CHROME_BIN:undefined})
+  try {
+    const page=await browser.newPage({viewport:{width:1100,height:774},hasTouch:true,isMobile:true})
+    const $=s=>page.locator(s)
+    page.setDefaultTimeout(6000)
+    await page.goto('http://127.0.0.1:'+server.address().port)
+    await $('.pd-message-body p').last().waitFor()
+    await $('#mode').tap()
+    await $('#mark-tools [data-tool=free]').tap()
+    const para=$('.pd-message-body p').last()
+    const mark=async (arrows)=>para.evaluate((el,arrows)=>{
+      const draw=pts=>{
+        function move(type,[clientX,clientY]) {
+          el.dispatchEvent(new PointerEvent(type,{pointerType:'pen',pointerId:3,bubbles:true,cancelable:true,button:0,clientX,clientY}))
+        }
+        move('pointerdown',pts[0])
+        for (const p of pts.slice(1)) move('pointermove',p)
+        move('pointerup',pts.at(-1))
+      }
+      const rect=el.getBoundingClientRect()
+      const x=rect.left+90, y=rect.top+12
+      if (!arrows) return draw([[x,y],[x+7,y+9],[x+25,y-9]])
+      draw([[x,y-10],[x-11,y],[x,y+12],[x+28,y],[x,y-10]])
+      draw([[x+28,y],[x+200,y-160]])
+      draw([[x+180,y-156],[x+200,y-160],[x+197,y-138]])
+      for (let i=0;i<5;i++) {
+        const a=x+270+i*64
+        draw([[a,y-55],[a+15,y-55],[a+9,y-33],[a+25,y-33]])
+      }
+    },arrows)
+    await mark(false)
+    await $('#mode').tap()
+    await $('#send-main').tap()
+    await $('#confirm-review').tap()
+    await page.waitForFunction(()=>!document.querySelector('#review').open)
+    const n=submissions[0].notes[0]
+    assert.equal(n.images.length,0)
+    assert.match(n.text,/采纳.*保留这一项/)
+    assert.match(n.text,/第199行/,'identical repeated sentences must carry a position')
+    assert.doesNotMatch(n.text,/不相关/)
+    await $('#mode').tap()
+    await mark(true)
+    await screenshot(page,'free-dock')
+    await $('#mode').tap()
+    const result=await page.evaluate(async()=>{
+      const start=performance.now()
+      document.querySelector('#send-main').click()
+      while(document.querySelector('#confirm-review').disabled) {
+        if (performance.now()-start>5000) throw Error('crop timeout')
+        await new Promise(r=>requestAnimationFrame(r))
+      }
+      const imgs=[...document.querySelectorAll('.free-crop')]
+      await Promise.all(imgs.map(img=>img.decode()))
+      return {ms:Math.round(performance.now()-start),sizes:imgs.map(img=>[img.naturalWidth,img.naturalHeight]),
+        chars:imgs.reduce((n,img)=>n+img.src.length,0)}
+    })
+    console.log(engine,source.length,'chars',result)
+    await screenshot(page,'free-long')
+    assert.equal(result.sizes.length,2)
+    assert.ok(result.sizes.some(([w,h])=>w>=400 && h>=310))
+    assert.ok(result.sizes.every(([w,h])=>w<820 && h<540))
+    await $('#confirm-review').tap()
+    await page.waitForFunction(()=>!document.querySelector('#review').open)
+    const visual=submissions[1].notes[0]
+    assert.equal(visual.images.length,2)
+    assert.doesNotMatch(visual.text,/不相关/)
+    const ranges=visual.targets.flatMap(t=>t.sourceRef?.ranges || [])
+    assert.ok(ranges.some(([a,b])=>source.slice(a,b).includes("保留这一项")))
+    assert.ok(ranges.every(([a])=>a>source.indexOf("第93段")))
+  } finally {
+    history.messages[1]=old
     await browser.close()
     server.close()
   }

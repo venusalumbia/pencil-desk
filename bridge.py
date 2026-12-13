@@ -438,7 +438,12 @@ def _build_input(notes, question, *, summary='', round=None, messages=(), indexe
                 label = index
             fields = [] if question else [f'批注 {label}']
             quote = note.get('quote','').strip()
-            if indexed and label in indexed:
+            if note.get('freeInk') is True and note.get('text','').strip():
+                # The reviewed captions already pair each mark with its
+                # excerpt. Keep the read command without repeating previews.
+                fields = []
+                context = ''
+            elif indexed and label in indexed:
                 scope = '多处' if note.get('targets') else {'item':'整项','section':'整节','lines':'多行'}.get((note.get('locator') or {}).get('kind'),'')
                 prefix = '' if question else f'{label} '
                 excerpt = indexed[label]

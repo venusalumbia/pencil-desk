@@ -160,3 +160,13 @@ class References(unittest.TestCase):
         self.assertIn('另一处文字',msg)
         self.assertIn('测试',msg)
         self.assertNotIn('read_note.py',msg)
+
+    def test_free_ink_keeps_intent_once_and_reuses_index(self):
+        n = dict(id='free',freeInk=True,index=1,text='自由标画：✓ 采纳「测试」',
+                 targets=[dict(self.note,intent='accept')])
+        check_notes(dict(kind='batch',notes=[n]))
+        prompt = self.prompt(n)
+        self.assertEqual(prompt.count('测试'),1)
+        self.assertEqual(prompt.count('采纳'),1)
+        self.assertNotIn('多处',prompt)
+        self.assertIn('原文内容',self.read(prompt,'1').stdout)

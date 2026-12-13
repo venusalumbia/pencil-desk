@@ -1,3 +1,5 @@
+import { renderRegion } from './free-crop.js'
+import { recordStroke, projectStrokes, inspectInk, erased } from './free-layer.js'
 import { pinLayout, combinePictures } from './mark-group.js'
 import { indexBlocks, locateSource } from './source-map.js'
 import { marked } from './vendor/conversation/marked.esm.js'
@@ -643,18 +645,26 @@ async function snapshot(body, shapes, box, image, existing) {
   return canvas.toDataURL('image/png')
 }
 
+// A one-point stroke (e.g. a dot in handwriting) needs a visible round cap.
+function visiblePath(points) {
+  if (points.length!==1) return points
+  const p=points[0]
+  return [p,{x:p.x+.05,y:p.y}]
+}
+
 export function createConversation(
   container,
   { onCreate = () => {}, onOpen = () => {}, onStatus = () => {},
-    onGestureChange = () => {}, onMark = () => {} } = {}
+    onGestureChange = () => {}, onMark = () => {}, onFree = () => {} } = {}
 ) {
   const thread = make('div', 'pd-thread'),
     messagesEl = make('div', 'pd-messages')
   const ink = svg('svg', { class: 'pd-ink', 'aria-hidden': 'true' })
   const savedInk = svg('g'),
+    freeInk = svg('g'),
     queuedInk = svg('g'),
     liveInk = svg('g')
-  ink.append(savedInk, queuedInk, liveInk)
+  ink.append(savedInk, freeInk, queuedInk, liveInk)
   const buttons = make('div', 'pd-note-pins')
   const hint = make('div', 'pd-gesture-hint')
   hint.setAttribute('role', 'status')
@@ -679,6 +689,8 @@ export function createConversation(
   let pencilContact = null
   let hasGesture = false
   let tool = null, highlighted = null
+  let freeStrokes = [], freeDirty = true, freeColor = INK, drawnCount = 0
+  const isFree = value => value === 'free' || value === 'eraser'
   const marks = []
   let previousCount = 0, marksDirty = true
   const placementHint = '从笔迹画出箭头，或用手指轻点落点直接键入'
@@ -697,7 +709,7 @@ export function createConversation(
   }
   function draw() {
     frame = 0
-    buttons.inert = !!pending || !!marks.length
+    buttons.inert = !!pending || !!marks.length || (mode && isFree(tool))
     const origin = thread.getBoundingClientRect()
     const svgPath = (points, attrs = {}) => svg('path', { d: path(points, origin), ...attrs })
     if (savedDirty) {
@@ -776,6 +788,19 @@ export function createConversation(
       savedInk.replaceChildren(rendered)
       buttons.replaceChildren(pins)
     }
+    if (freeDirty) {
+      freeDirty = false
+      const layer = document.createDocumentFragment()
+      // While handwriting, append only the latest strokes. Reproject the
+      // entire layer only after a geometry change, undo or erasure.
+      for (const line of projectStrokes(items, freeStrokes.slice(drawnCount))) {
+        if (!line) continue
+        layer.append(svgPath(visiblePath(line.points), {class:'pd-free-stroke', stroke:line.stroke.color}))
+      }
+      if (!drawnCount) freeInk.replaceChildren(layer)
+      else freeInk.append(layer)
+      drawnCount=freeStrokes.length
+    }
     function previewSelection(selection, layer) {
       const item = items.get(selection.anchor.messageId)
       if (item)
@@ -791,7 +816,11 @@ export function createConversation(
     }
     const preview = document.createDocumentFragment()
     if (pending) previewSelection(pending, preview)
-    if (active?.points?.length) preview.append(svgPath(active.points, { class: 'pd-preview' }))
+    if (active?.points?.length) {
+      const attrs = active.tool === 'eraser' ? {stroke:'#80998d','stroke-width':20,opacity:.4} :
+        active.tool === 'free' ? {stroke:active.color} : {class:'pd-preview'}
+      preview.append(svgPath(visiblePath(active.points), attrs))
+    }
     liveInk.replaceChildren(preview)
   }
   function schedule() {
@@ -805,6 +834,8 @@ export function createConversation(
     if (!frame && !disposed) frame = requestAnimationFrame(draw)
   }
   function invalidate() {
+    drawnCount = 0
+    freeDirty = true
     marksDirty = true
     savedDirty = true
     schedule()
@@ -1131,7 +1162,7 @@ export function createConversation(
     pencilContact = null
     finger = fingerPlacement = null
     stopMomentum()
-    active = { id, pointerType, started, tool, points: [eventPoint(point)] }
+    active = { id, pointerType, started, tool, color:freeColor, points: [eventPoint(point)] }
     schedule()
     return true
   }
@@ -1220,7 +1251,7 @@ export function createConversation(
     if (!interrupted) addPoint(end)
     const id = active.id
     const pts = active.points
-    const strokeTool = active.tool
+    const strokeTool = active.tool, color = active.color
     active = null
     if (id != null && thread.hasPointerCapture?.(id)) thread.releasePointerCapture(id)
     if (pending) {
@@ -1229,6 +1260,15 @@ export function createConversation(
         return
       }
       return finish(pending, pts)
+    }
+    if (isFree(strokeTool)) {
+      if (strokeTool==='eraser') onFree(null, pts)
+      else {
+        const stroke = recordStroke(items,pts,{color})
+        if (stroke) onFree(stroke)
+      }
+      schedule()
+      return
     }
     if (pts.length < 2) {
       schedule()
@@ -1398,7 +1438,23 @@ export function createConversation(
     hasGesture: () => !!(active || pending || marks.length),
     count: () => marks.length,
     drawing: () => !!active,
-    setTool(value) { tool = value },
+    setTool(value) { tool = value; schedule() },
+    setFreeColor(value) { freeColor = value },
+    setFreeStrokes(strokes) {
+      if (strokes.length<drawnCount || freeStrokes.some((s,i)=>i<drawnCount && s!==strokes[i])) drawnCount=0
+      freeStrokes = strokes
+      freeDirty = true
+      schedule()
+    },
+    erase(strokes,points) { return erased(items,strokes,points) },
+    inspectFree(strokes) {
+      return inspectInk(items,strokes).map(group=>{
+        const {targets,intent}=group
+        const target=targets[0]
+        let image
+        return {target,targets,intent,capture:()=>image ||= renderRegion(items,group)}
+      })
+    },
     highlight(id) {
       highlighted = id
       // Opening and folding only affect the ink. Preserve the pin buttons
@@ -1416,6 +1472,7 @@ export function createConversation(
     setMode(value) {
       mode = !!value
       container.classList.toggle('pd-annotating', mode)
+      schedule()
       if (!mode) {
         stopMomentum()
         finger = null

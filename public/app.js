@@ -1,3 +1,4 @@
+import { reviewFree, freePayload } from './free-review.js'
 import { createVoice } from './voice.js'
 import { createConversation, renderMessageBody } from './conversation.js'
 import { createDrawing, drawingPNG, hasDrawing } from './drawing.js'
@@ -34,13 +35,58 @@ function latestCreation() {
     createdHere.pop()
   }
 }
+let freeMode=false
+const freeUndo=[], freeRedo=[]
+function freeDraft() {
+  return pending().find(n=>n.kind==='free')
+}
+function writeFree(n,strokes) {
+  save(n.id,strokes.length ? {...n,strokes} : null,{defer:true})
+  // No full sidebar, Markdown or annotation layout pass on each pen lift.
+  if (!n.strokes.length || !strokes.length) renderNotes()
+  else {
+    conversation.setFreeStrokes(notes().flatMap(v=>v.strokes || []))
+    refreshHistory()
+  }
+}
+function changeFree(stroke,eraser) {
+  const n=freeDraft() || {id:uuid(),created:Date.now(),type:'note',kind:'free',strokes:[]}
+  const removed=eraser && new Set(conversation.erase(n.strokes,eraser))
+  if (removed && !removed.size) return
+  const after=stroke ? [...n.strokes,stroke] : n.strokes.filter(s=>!removed.has(s))
+  freeUndo.push({n,after})
+  if (freeUndo.length>200) freeUndo.shift()
+  freeRedo.length=0
+  writeFree(n,after)
+}
+function stepFree(from,to,redo) {
+  if (conversation.drawing()) return conversation.cancel(false)
+  const op=from.pop()
+  if (!op || sealed(op.n)) return refreshHistory()
+  const expected=redo ? op.n.strokes : op.after
+  if (note(op.n.id)?.strokes !== (expected.length ? expected : undefined)) {
+    freeUndo.length=freeRedo.length=0
+    refreshHistory()
+    return toast('自由标画已在其他设备更新')
+  }
+  to.push(op)
+  writeFree(op.n,redo ? op.after : op.n.strokes)
+}
 function refreshHistory() {
   const drawing = conversation.hasGesture()
   const latest = latestCreation()
   const eligible = mode && page === 'read' && !busy
   const current = latest && latest.id === opened
   const count = conversation.count()
-  $('mark-dock').hidden = !mode || page !== 'read'
+  $('mark-dock').hidden = freeMode || !mode || page !== 'read'
+  $('free-dock').hidden = !freeMode || !mode || page !== 'read'
+  if (freeMode) {
+    $('undo-open').hidden=true
+    $('undo-annotation').disabled=!eligible || !(freeUndo.length || conversation.drawing())
+    $('undo-annotation').title='撤回自由标画'
+    $('redo-annotation').disabled=!eligible || conversation.drawing() || !freeRedo.length
+    return
+  }
   $('mark-count').hidden = !count
   $('mark-count').textContent = count+' 笔'
   $('create-note').disabled = !eligible || !count || conversation.drawing()
@@ -51,6 +97,7 @@ function refreshHistory() {
 }
 function undoAnnotation() {
   if (!mode || busy || page !== 'read') return
+  if (freeMode) return stepFree(freeUndo,freeRedo,false)
   if (conversation.hasGesture()) {
     const selection = conversation.undoGesture()
     if (selection) redoStack.push({ selection })
@@ -67,6 +114,7 @@ function undoAnnotation() {
 }
 function redoAnnotation() {
   if (!mode || busy || page !== 'read' || conversation.drawing()) return
+  if (freeMode) return stepFree(freeRedo,freeUndo,true)
   const entry = redoStack.pop()
   if (!entry) return
   if (entry.selection) {
@@ -291,6 +339,7 @@ async function flushDocs() {
   }
 }
 const conversation = createConversation($('reader'), {
+  onFree: changeFree,
   onGestureChange: () => { refreshHistory(); refreshJump() },
   onMark: () => { redoStack.length = 0 },
   onCreate: (anchor, rect, capture) => {
@@ -348,6 +397,7 @@ function annotationGroups() {
   const round = Math.max(0, ...history.map((g) => g.round)) + 1
   const draft = all
     .filter((n) => n.kind !== 'question' && !sent.has(n.id))
+    .sort((a,b)=>Number(a.kind==='free')-Number(b.kind==='free'))
     .map((n, i) => ({ ...n, index: i + 1, round }))
   const questions = all
     .filter((n) => n.kind === 'question')
@@ -380,6 +430,7 @@ function renderNotes() {
   $('round-summary').classList.toggle('has-summary', hasSummary)
   const all = [...history.flatMap((g) => g.items), ...draft, ...questions]
   conversation.setNotes(all.filter((n) => n.anchor))
+  conversation.setFreeStrokes(all.flatMap(n=>n.strokes || []))
   $('note-count').textContent = all.length
   const list = $('note-list')
   list.replaceChildren()
@@ -391,8 +442,14 @@ function renderNotes() {
       n.index +
       '　' +
       (n.anchor?.quote || n.text || '草图').slice(0, 35)
+    if (n.kind==='free') btn.textContent='✎　自由标画'
     btn.title = label(n)
     btn.onclick = () => {
+      if (n.kind==='free') {
+        setPage('read')
+        conversation.scrollToMessage(n.strokes[0].messageId)
+        return
+      }
       if (n.anchor) {
         setPage('read')
         conversation.scrollToMessage(n.anchor.messageId)
@@ -732,12 +789,26 @@ function showMainReview() {
   if (!all.length) return
   closeSummary()
   const summary = summaryText(round).trim()
+  try {
+    for (const n of all) if (n.kind==='free') n.groups=conversation.inspectFree(n.strokes)
+  } catch (e) { return toast(e.message) }
   reviewedBatch = { notes: all, round, summary }
+  const ready=()=>{
+    if (reviewedBatch?.notes===all)
+      $('confirm-review').disabled=busy || all.some(n=>n.groups?.some(g=>!g.ready))
+  }
   $('review-title').textContent = '发送第 ' + round + ' 轮批注'
   $('review-summary').hidden = !summary
   $('review-summary').textContent = summary
   $('review-list').replaceChildren()
   for (const n of all) {
+    if (n.kind==='free') {
+      const heading=document.createElement('h3')
+      heading.textContent='自由标画'
+      $('review-list').append(heading)
+      reviewFree($('review-list'),n.groups,ready)
+      continue
+    }
     const el = document.createElement('div')
     el.className = 'review-item'
     const title = document.createElement('strong')
@@ -769,9 +840,11 @@ function showMainReview() {
     }
     $('review-list').append(el)
   }
+  ready()
   $('review').showModal()
 }
 async function toPayload(n) {
+  if (n.kind==='free') return freePayload(n)
   await anchorImages.get(n.id)
   const a = note(n.id)?.anchor || n.anchor || {},
     images = []
@@ -834,7 +907,7 @@ async function sendNotes(kind, batch, meta = {}) {
     }
     const receipt = await request('jobs', saved)
     jobs.set(receipt.id, { ...receipt, created: receipt.created || Date.now() / 1000 })
-    if (kind === 'batch') redoStack.length = 0
+    if (kind === 'batch') redoStack.length = freeUndo.length = freeRedo.length = 0
     await write(localKey('outbox:' + key), null)
     if ($('review').open) $('review').close()
     toast(kind === 'question' ? '已提交问题，回答将回到这里' : '已提交，正在向主对话投递')
@@ -1117,10 +1190,33 @@ $('read-tab').onclick = () => setPage('read')
 $('sketch-tab').onclick = () => setPage('sketch')
 const lineHint = $('line-hint')
 lineHint.onanimationend = () => { lineHint.hidden = true }
+function chooseFree(erase) {
+  conversation.setTool(erase?'eraser':'free')
+  $('free-eraser').setAttribute('aria-pressed',String(erase))
+  $('free-pen').setAttribute('aria-pressed',String(!erase))
+  $('free-guide').textContent=erase?'擦除本轮碰到的整笔':'直接书写，结束后一起发送'
+}
+$('free-pen').onclick=()=>chooseFree(false)
+$('free-eraser').onclick=()=>chooseFree(true)
+const colors=$('free-dock').querySelectorAll('[data-color]')
+for (const button of colors) {
+  button.style.setProperty('--ink-color',button.dataset.color)
+  button.onclick=()=>{
+    chooseFree(false)
+    conversation.setFreeColor(button.dataset.color)
+    for (const el of colors) el.setAttribute('aria-pressed',String(el===button))
+  }
+}
 conversation.setTool('auto')
 for (const button of $('mark-tools').querySelectorAll('button')) {
   button.onclick = () => {
-    conversation.setTool(button.dataset.tool)
+    if (conversation.drawing()) return
+    freeMode=button.dataset.tool==='free'
+    if (freeMode) {
+      closeEditor()
+      chooseFree(false)
+    } else conversation.setTool(button.dataset.tool)
+    refreshHistory()
     lineHint.hidden = button.dataset.tool !== 'line'
     if (!lineHint.hidden) {
       for (const animation of lineHint.getAnimations()) animation.currentTime = 0
@@ -1131,7 +1227,10 @@ for (const button of $('mark-tools').querySelectorAll('button')) {
 $('auto-expand').onchange = () => localStorage.setItem('pencil.autoExpand',$('auto-expand').checked?'on':'off')
 $('create-note').onclick = () => conversation.createNote()
 $('mode').onclick = () => {
-  if (mode && conversation.hasGesture()) return toast('还有未创建的笔迹，请先创建批注或撤回')
+  if (mode && conversation.hasGesture()) {
+    if (freeMode && conversation.count()) $('mark-tools').querySelector('[data-tool=auto]').click()
+    return toast('还有未创建的普通批注，请先创建批注或撤回')
+  }
   setMode(!mode)
   if (!mode) closeEditor()
 }
