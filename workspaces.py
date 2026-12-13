@@ -254,7 +254,7 @@ class Workspaces:
             return bool(c.execute('SELECT 1 FROM grants WHERE token=? AND thread=?',
                                   (device.token,tid)).fetchone())
 
-    def switch(self, device, current):
+    def switch(self, device, current, cached=None):
         if not device.approved:
             return {'approvalCode':self.challenge(device)}
         # The browser can name a previously visited thread, never grant a new one.
@@ -268,4 +268,9 @@ class Workspaces:
             raise ValueError('Mac 对话刚刚改变，请再点一次刷新')
         with database(self.devices) as c:
             c.execute('INSERT OR IGNORE INTO grants VALUES (?,?)',(device.token,target))
-        return {'threadId':target,'history':history,'tag':tag}
+        result = {'threadId':target,'tag':tag}
+        # A content hash is only a bandwidth hint. A cache hit never skips
+        # checking the desktop route, current content or device permissions.
+        if not isinstance(cached,list) or tag not in cached[:3]:
+            result['history'] = history
+        return result

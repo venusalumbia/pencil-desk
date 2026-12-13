@@ -244,6 +244,18 @@ class SwitchingTest(unittest.TestCase):
         self.assertEqual(self.req('/api/history?thread='+b)[0],403)
         self.assertEqual(self.req('/api/session')[1]['threadId'],old)
 
+    def test_switch_reuses_only_a_matching_snapshot_after_revalidation(self):
+        self.authorize()
+        with patch('server.desktop_thread',return_value=self.home):
+            original=self.req('/api/switch',{})[1]
+            hint={'cached':[original['tag']]}
+            self.assertEqual(self.req('/api/switch',hint)[1],
+                             {'threadId':self.home,'tag':original['tag']})
+            self.adapter.history=lambda:dict(title='更新后',messages=[{'id':'m','text':'新消息'}])
+            changed=self.req('/api/switch',hint)[1]
+            self.assertNotEqual(changed['tag'],original['tag'])
+            self.assertEqual(changed['history']['messages'][0]['text'],'新消息')
+
     def test_delayed_question_and_send_stay_with_page_when_desktop_changes(self):
         a=self.req('/api/session')[1]['threadId']
         b=str(uuid.uuid4())

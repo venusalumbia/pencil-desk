@@ -269,12 +269,21 @@ export function renderToolSettings(panel, id, values, onChange, palette = inkCol
   row(caption).append(range, size)
 }
 
-export function createDrawing(container, {value, onChange, guardNativeTouch = true} = {}) {
+export function createDrawing(container, {value, onChange, guardNativeTouch = true, preferenceKey} = {}) {
   let state = snapshot(stateOf(value))
   let view = state.area || PAGE
   let layoutWidth = 0, layoutHeight = 0
   let tool = 'pen', color = inkColors[0][1], width = 4, eraserWidth = 34, eraseMode = 'partial'
-  let active = null, openPanel = '', frame = 0, disposed = false, uploadTicket = 0
+  if (preferenceKey) {
+    try {
+      const prefs = JSON.parse(localStorage.getItem(preferenceKey))
+      if (inkColors.some(([,hex])=>hex===prefs?.color)) color = prefs.color
+      if (Number.isInteger(prefs?.width)) width = clamp(prefs.width,1,20)
+      if (Number.isInteger(prefs?.eraserWidth)) eraserWidth = clamp(prefs.eraserWidth,8,110)
+      if (prefs?.eraseMode === 'whole') eraseMode = 'whole'
+    } catch {}
+  }
+  let active = null, openPanel = '', frame = 0, disposed = false, uploadTicket = 0, importing=false
   let keyboardPoint = [WIDTH / 2, HEIGHT / 2], keyboardVisible = false
   const past = []
   const root = element('section', 'dw')
@@ -500,6 +509,9 @@ export function createDrawing(container, {value, onChange, guardNativeTouch = tr
       width = values.width
       eraserWidth = values.eraserWidth
       eraseMode = values.eraseMode
+      if (preferenceKey) {
+        try { localStorage.setItem(preferenceKey, JSON.stringify(values)) } catch {}
+      }
       if (keyboardVisible) updateCursor(keyboardPoint, true)
       syncTools()
     })
@@ -537,6 +549,7 @@ export function createDrawing(container, {value, onChange, guardNativeTouch = tr
     fileInput.value = ''
     if (!file) return
     const ticket = ++uploadTicket
+    importing=true
     try {
       const data = await compressedBackground(file)
       if (disposed || ticket !== uploadTicket) return
@@ -546,6 +559,8 @@ export function createDrawing(container, {value, onChange, guardNativeTouch = tr
       if (disposed || ticket !== uploadTicket) return
       feedback.textContent = err.message
       feedback.hidden = false
+    } finally {
+      if (ticket===uploadTicket) importing=false
     }
   })
 
@@ -746,6 +761,7 @@ export function createDrawing(container, {value, onChange, guardNativeTouch = tr
   return {
     value: () => snapshot(state),
     isDrawing: () => Boolean(active),
+    isImporting: () => importing,
     exportPNG: () => drawingPNG(state),
     destroy() {
       disposed = true

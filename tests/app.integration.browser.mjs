@@ -887,8 +887,8 @@ test('list markers, literal numbering and headings target structures; SSE append
     await circle(page,await marker.boundingBox())
     assert.match(await page.locator('#quote').innerText(),/整项.*特征提取/)
     await page.locator('#comment').fill('换一个')
-    assert.equal(await page.evaluate(() => feed.url),'/api/events')
-    await page.route('**/api/history', route => route.fulfill({json:{title:'测试',base:'"fixture1"',keep:2,
+    assert.equal(await page.evaluate(() => feed.url),'/api/events?thread=test-fixture')
+    await page.route('**/api/history*', route => route.fulfill({json:{title:'测试',base:'"fixture1"',keep:2,
       messages:[{id:'new',role:'assistant',text:'推送新增内容'}]},headers:{ETag:'"fixture2"'}}))
     await page.evaluate(() => feed.onmessage({data:'history'}))
     await page.getByText('推送新增内容',{exact:true}).waitFor({timeout:2000})
@@ -924,8 +924,8 @@ test('list markers, literal numbering and headings target structures; SSE append
     assert.equal(notes[0].locator.heading,'优化计划')
     assert.equal(notes[0].images.length,0)
     assert.ok(notes.every(n=>n.messageId==='r' && !n.context))
-    await page.unroute('**/api/history')
-    await page.route('**/api/history', route => route.fulfill({json:{title:'回到前台',
+    await page.unroute('**/api/history*')
+    await page.route('**/api/history*', route => route.fulfill({json:{title:'回到前台',
       messages:[...history.messages,{id:'new',role:'assistant',text:'推送新增内容'},{id:'long',role:'user',text:'中间消息\n'.repeat(50)},{id:'reconnected',role:'assistant',text:'重连成功'}]},headers:{ETag:'"fresh"'}}))
     await page.evaluate(() => {
       const old = window.feed

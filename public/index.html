@@ -28,7 +28,13 @@
         <aside id="rail">
           <div class="railhead">
             <span class="eyebrow">当前会话</span
-            ><button class="close-mobile iconbtn" id="close-rail" aria-label="关闭目录">×</button>
+            ><button id="refresh-thread" type="button" title="刷新至 Mac 当前对话" aria-label="刷新至 Mac 当前对话" disabled>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M19 16a8 8 0 0 1-14 1l-1-4"/>
+              </svg>
+            </button>
+            <button class="close-mobile iconbtn" id="close-rail" aria-label="关闭目录">×</button>
           </div>
           <h2 id="thread-title">Codex 对话</h2>
           <section>
@@ -191,6 +197,16 @@
           ></textarea>
         </div>
       </section>
+      <dialog id="switch-permission" aria-labelledby="permission-title">
+        <h2 id="permission-title">允许此设备切换对话</h2>
+        <p>在 Mac 浏览器打开 <strong>127.0.0.1:8426/pair</strong>，在「切换对话」处输入下方授权码。无需重新扫码。</p>
+        <div id="switch-code"></div>
+        <p>授权码 5 分钟内有效。授权后，只有点刷新才会切换到 Mac 当前打开的本地对话。</p>
+        <footer>
+          <button id="switch-cancel" class="btn">取消</button>
+          <button id="switch-continue" class="primary">已允许，继续</button>
+        </footer>
+      </dialog>
       <dialog id="review">
         <h2 id="review-title">发送到主对话</h2>
         <p>核对批注和自由标画后，一起发给 Mac 上的 Codex。</p>

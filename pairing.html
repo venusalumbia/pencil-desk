@@ -45,6 +45,28 @@
       display: block;
       margin: 10px 0;
     }
+    form {
+      margin: 18px 0;
+      padding: 16px;
+      border-radius: 12px;
+      background: #edf3e9;
+      text-align: left;
+      font-size: 14px;
+    }
+    form h2 { margin: 0; font-size: 17px }
+    form p { margin: 4px 0 10px }
+    form input, form button {
+      border-radius: 8px;
+      padding: 10px 12px;
+      font: inherit;
+    }
+    form input {
+      border: 1px solid #acbdac;
+      width: 9em;
+      letter-spacing: .16em;
+    }
+    form button { border: 0; color: white; background: #285d48; cursor: pointer }
+    form output { display: block; margin-top: 6px; font-weight: 600 }
     footer {
       border-top: 1px solid #d9dfd4;
       padding-top: 14px;
@@ -55,10 +77,33 @@
     <h1>用 iPad 打开擘画师</h1>
     <p>连接与 Mac 相同的 Wi-Fi，用相机扫描。</p>
     <!--QR--><small>PAIR_ADDRESS<br />二维码可用一次，15 分钟内有效。<br />配对成功后，收藏 iPad 网页即可再次打开。</small>
+    <form id="approval">
+      <h2>切换对话</h2>
+      <p>已配对的 iPad 点刷新后，在这里输入它显示的授权码。只允许自己的设备读取和批注 Mac 上当前及以后切换到的本地对话。</p>
+      <input aria-label="六位授权码" id="approval-code" pattern="[0-9]{6}" inputmode="numeric" maxlength="6" required placeholder="六位授权码" />
+      <button id="approve-switch" type="submit">允许切换</button>
+      <output id="approval-status" role="status"></output>
+    </form>
     <footer>
       <a href="/pair">刷新 IP 二维码</a>　·　<span data-name-option><a href="/pair?name=1">改用 Mac 名称</a>　·　</span><a href="LOCAL_PAIR"
         >在本机打开工作台</a
       >
     </footer>
   </main>
+  <script>
+    document.getElementById('approval').onsubmit=async event=>{
+      event.preventDefault()
+      const input=document.getElementById('approval-code')
+      const status=document.getElementById('approval-status')
+      try {
+        const response=await fetch('/api/approve-switch',{
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({code:input.value})
+        })
+        const result=await response.json()
+        status.textContent=response.ok ? '已允许这台设备，请回 iPad 点「已允许，继续」。' : result.error
+        if (response.ok) input.value=''
+      } catch { status.textContent='无法连接批注台，请重试。' }
+    }
+  </script>
 </html>

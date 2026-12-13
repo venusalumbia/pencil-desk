@@ -1,3 +1,4 @@
+import { apiURL, loadWorkspace, setupRefresh, rememberTag, readDesktop } from './thread-switch.js'
 import { setupFreeTools } from './free-tools.js'
 import { reviewFree, freePayload } from './free-review.js'
 import { createVoice } from './voice.js'
@@ -142,6 +143,7 @@ function patchDraft(id, update) {
 }
 let reviewedBatch = null,
   editingSummaryRound = null
+let switching=false, epoch=0, refreshControl, photoImports=0
 let thread = '',
   prefix = '',
   mode = false,
@@ -175,12 +177,13 @@ function connection(yes) {
   $('connection').classList.toggle('online', yes)
   $('connection').lastChild.textContent = yes ? ' Mac 已连接' : ' 等待重连'
 }
-async function request(path, body) {
+async function request(path, body, target = thread) {
   const opts =
     body === undefined
       ? {}
-      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-  const response = await fetch('/api/' + path, { ...opts, cache: 'no-store' })
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target ? {...body,threadId:target} : body) }
+  const response = await fetch(apiURL(path,target), { ...opts, cache:'no-store',
+    signal:AbortSignal.timeout?.(path==='switch' ? 20000 : 15000) })
   const data = await response.json()
   if (!response.ok) {
     const e = new Error(data.error || '连接失败')
@@ -225,6 +228,7 @@ function flushDrawingDrafts(force = false) {
   drawingDrafts.clear()
 }
 function queueSync() {
+  if (switching) return
   clearTimeout(syncTimer)
   syncTimer = setTimeout(syncDocs, 400)
 }
@@ -542,6 +546,7 @@ function setMode(value) {
   refreshSend()
 }
 function setPage(p) {
+  if (p==='sketch' && page==='read' && !switching) keepView()
   page = p
   closeEditor()
   closeSummary()
@@ -566,6 +571,7 @@ function setPage(p) {
 function mountSketch() {
   sketchWidget?.destroy()
   sketchWidget = createDrawing($('sketch-drawing'), {
+    preferenceKey: 'pencil.sketchTools',
     value: docs.get('sketch')?.value?.drawing,
     onChange: (drawing) => save('sketch', { type: 'sketch', drawing }, { defer: true }),
   })
@@ -749,6 +755,7 @@ function renderEditor(recreate) {
   $('note-ink').hidden = !inkShown
   if (inkShown && !locked && !inkWidget)
     inkWidget = createDrawing($('note-ink'), {
+      preferenceKey: 'pencil.noteTools',
       value: n.drawing,
       onChange: (drawing) => updateNote({ drawing }),
     })
@@ -928,7 +935,9 @@ async function sendNotes(kind, batch, meta = {}) {
   }
 }
 async function pollJobs() {
+  const started=epoch
   const result = await request('jobs')
+  if (started!==epoch) return
   const before = opened ? JSON.stringify(related(note(opened) || {})) : ''
   let changed = false
   for (const j of result) {
@@ -1005,8 +1014,9 @@ function present(data) {
     for (const t of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
       reader.addEventListener(t, stop, { once: true, passive: true, signal: guard.signal })
     const imgs = [...reader.querySelectorAll('img')].filter((im) => !im.complete)
+    const paintEpoch=epoch
     const stable = () => {
-      if (!touched && page === 'read') locate()
+      if (paintEpoch===epoch && !touched && page === 'read') locate()
     }
     for (const im of imgs) im.addEventListener('load', stable, { once: true, signal: guard.signal })
     Promise.race([
@@ -1021,12 +1031,14 @@ function present(data) {
   }
 }
 async function history() {
-  const res = await fetch('/api/history', {
+  const started=epoch
+  const res = await fetch(apiURL('history',thread), {
     cache: 'no-store',
     headers: historyTag ? { 'If-None-Match': historyTag, 'X-Desk-Delta': '1' } : {},
   })
   if (res.status === 304) return
   const data = await res.json()
+  if (started!==epoch) return
   if (!res.ok) {
     const e = new Error(data.error || '无法读取对话')
     e.status = res.status
@@ -1046,12 +1058,13 @@ async function history() {
   if (tag !== historyTag || !messages.length) {
     historyTag = tag
     present(data)
-    write(localKey('history'), { tag, data }).catch(() => {})
+    write(localKey('history'), { tag, data }).then(()=>rememberTag(tag)).catch(() => {})
   }
 }
 const pendingUpdates = new Set()
 let stream = null, updateTimer
 function enqueue(topic) {
+  if (switching) return
   if (topic === 'ready') {
     for (const key of ['history', 'jobs', 'docs']) pendingUpdates.add(key)
   } else pendingUpdates.add(topic)
@@ -1060,19 +1073,22 @@ function enqueue(topic) {
 async function drainUpdates() {
   clearTimeout(updateTimer)
   updateTimer = null
-  if (polling || document.hidden || !pendingUpdates.size) return
+  if (switching || polling || document.hidden || !pendingUpdates.size) return
   const next = new Set(pendingUpdates)
   pendingUpdates.clear()
   polling = true
+  const started=epoch
   try {
     const work = []
-    if (next.has('history')) work.push(history().then(pollJobs))
+    if (next.has('history')) work.push(history().then(()=>started===epoch && pollJobs()))
     else if (next.has('jobs')) work.push(pollJobs())
     if (next.has('docs')) work.push(syncDocs())
     await Promise.all(work)
+    if (started!==epoch) return
     connection(true)
     $('gate').hidden = true
   } catch (e) {
+    if (started!==epoch) return
     connection(false)
     if (e.status === 401) gate(e.message)
     else if (!messages.length) {
@@ -1080,8 +1096,10 @@ async function drainUpdates() {
       $('gate-info').textContent = '读取对话时遇到问题：' + e.message
     }
   } finally {
-    polling = false
-    if (pendingUpdates.size) updateTimer = setTimeout(drainUpdates, 55)
+    if (started===epoch) {
+      polling = false
+      if (pendingUpdates.size) updateTimer = setTimeout(drainUpdates, 55)
+    }
   }
 }
 function resync() { enqueue('ready') }
@@ -1095,12 +1113,12 @@ function pauseUpdates() {
   stream = null
 }
 function connectUpdates() {
-  if (!thread || document.hidden || initial) return
+  if (!thread || document.hidden || initial || switching) return
   pauseUpdates()
   watchdog(4500)
   resync()
   if (!window.EventSource) return
-  const feed = stream = new EventSource('/api/events')
+  const feed = stream = new EventSource(apiURL('events',thread))
   feed.onmessage = e => {
     if (stream !== feed) return
     if (e.data === 'ready') watchdog(30000)
@@ -1117,6 +1135,105 @@ function connectUpdates() {
     }
   }
 }
+function rememberThread() {
+  localStorage.setItem('pencil.lastThread',thread)
+  sessionStorage.setItem('pencil.openThread',thread)
+}
+function lastThread() {
+  return sessionStorage.getItem('pencil.openThread') || localStorage.getItem('pencil.lastThread')
+}
+
+async function saveBeforeSwitch() {
+  keepView()
+  closeEditor()
+  closeSummary()
+  await Promise.all(anchorImages.values())
+  flushDrawingDrafts(true)
+  // An older in-flight save may not include the last keystroke.
+  const dirty=()=>[...docs.values()].some(d=>d.dirty)
+  if (syncing) await syncing
+  if (dirty()) await syncDocs()
+  if (dirty()) throw new Error('草稿尚未同步，已保留当前页面。请恢复连接后重试')
+}
+
+function installWorkspace(result, next) {
+  const {threadId,history,tag}=result
+  const changed=threadId!==thread
+  if (changed) {
+    // Clear every page-local reference before exposing a new destination.
+    clearTimeout(scrollTimer)
+    sketchWidget?.destroy()
+    sketchWidget=null
+    reviewedBatch=null
+    createdHere.length=redoStack.length=freeUndo.length=freeRedo.length=0
+    messages=[]
+    unseen=null
+    firstPaint=true
+    conversation.setMessages([])
+    docs.clear()
+    jobs.clear()
+    thread=threadId
+    prefix=next.prefix
+    watermark=next.watermark
+    for (const [id,record] of next.docs) docs.set(id,record)
+    for (const job of next.jobs) jobs.set(job.id,job)
+    rememberThread()
+    setMode(false)
+    setPage('read')
+  }
+  if (changed || historyTag!==tag || !messages.length) {
+    historyTag=tag
+    present(history)
+  }
+  if (changed) {
+    renderNotes()
+    if (next.page==='sketch') setPage('sketch')
+    write(localKey('jobs'),next.jobs).catch(()=>{})
+  }
+  if (!result.fromCache)
+    write(localKey('history'),{tag,data:history}).then(()=>rememberTag(tag)).catch(()=>{})
+  connection(true)
+  $('gate').hidden=true
+  toast(changed ? '已切换至「'+history.title+'」' : '当前对话已更新')
+}
+
+async function refreshThread() {
+  if (initial || switching) return
+  if (busy || $('review').open) return toast('请等待当前提交完成')
+  if (drawingInProgress() || conversation.drawing()) return toast('请先完成当前这笔')
+  if (conversation.hasGesture()) return toast('还有未创建的圈画，请先创建批注或撤回')
+  if (photoImports || sketchWidget?.isImporting() || inkWidget?.isImporting())
+    return toast('正在载入图片，请稍后再刷新')
+  switching=true
+  refreshControl.busy(true)
+  epoch++
+  pauseUpdates()
+  clearTimeout(syncTimer)
+  clearTimeout(updateTimer)
+  updateTimer=null
+  polling=false
+  pendingUpdates.clear()
+  let code
+  try {
+    await saveBeforeSwitch()
+    const result=await readDesktop(request)
+    if (result.approvalCode) {
+      code=result.approvalCode
+    } else {
+      const next=result.threadId===thread ? null : await loadWorkspace(result,request)
+      installWorkspace(result,next)
+    }
+  } catch (e) {
+    if (e.status===401) gate(e.message)
+    else toast(e instanceof TypeError || e.name==='TimeoutError' ? '暂时无法连接 Mac，已保留当前页面' : e.message)
+  } finally {
+    switching=false
+    refreshControl.busy(false)
+    connectUpdates()
+  }
+  if (code) refreshControl.authorize(code)
+}
+
 async function start() {
   try {
     const params = new URLSearchParams(location.hash.slice(1))
@@ -1131,26 +1248,28 @@ async function start() {
     }
     let live
     try {
-      live = await request('session')
+      live = await request('session',undefined,lastThread())
     } catch (e) {
       if (e.status === 401) throw e
-      const old = localStorage.getItem('pencil.lastThread')
+      const old = lastThread()
       if (!old) throw e
       live = { threadId: old }
     }
     thread = live.threadId
     $('auto-expand').checked = localStorage.getItem('pencil.autoExpand') !== 'off'
     prefix = 'doc:' + thread + ':'
-    localStorage.setItem('pencil.lastThread', thread)
+    rememberThread()
     for (const [id, r] of await entries(prefix)) docs.set(id, r)
     for (const j of (await read(localKey('jobs'))) || []) jobs.set(j.id, j)
     const data = await read(localKey('history'))
     if (data) {
       historyTag = data.tag
+      rememberTag(historyTag)
       present(data.data)
     }
     renderNotes()
     initial = false
+    refreshControl=setupRefresh(refreshThread)
     setPage(localStorage.getItem(localKey('page')) === 'sketch' ? 'sketch' : 'read')
     setMode(false)
     connectUpdates()
@@ -1267,6 +1386,7 @@ $('photos').onchange = async (e) => {
   const id = opened,
     n = note(id)
   if (!n) return
+  photoImports++
   try {
     const files = [...e.target.files]
     if ((n.photos?.length || 0) + files.length > 8) throw new Error('每条批注最多可引用 8 张图片')
@@ -1275,7 +1395,7 @@ $('photos').onchange = async (e) => {
     if (opened === id) renderEditor(false)
   } catch (err) {
     toast(err.message)
-  }
+  } finally { photoImports-- }
   e.target.value = ''
 }
 $('editor-done').onclick = () => {

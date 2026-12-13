@@ -976,3 +976,43 @@ dialog footer {
   content:''; display:inline-block; width:9px; height:9px; border-radius:50%;
   background:var(--free-color); margin-right:5px; box-shadow:0 0 0 1px #ffffff99;
 }
+
+#refresh-thread {
+  color: var(--green);
+  background: transparent;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border: none;
+  border-radius: 50%;
+  touch-action: manipulation;
+}
+.railhead #refresh-thread { margin: -12px -8px -12px auto }
+#refresh-thread:active, #refresh-thread:focus-visible { background: #dfeadb }
+#refresh-thread[aria-busy=true] svg { animation: desk-spin .8s linear infinite }
+@keyframes desk-spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) {
+  #refresh-thread[aria-busy=true] svg { animation: none }
+}
+#switch-code {
+  color: var(--green);
+  font-size: 30px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .22em;
+  text-align: center;
+  background: #edf3e9;
+  padding: 12px;
+  margin: 13px 0;
+  border-radius: 10px;
+}
+#switch-permission p { line-height: 1.6 }
+@media(max-width: 430px) {
+  .top { gap: 4px; padding: 0 8px }
+  .top .brand { gap: 5px; letter-spacing: 0 }
+  .top .navtabs button { padding-inline: 10px; white-space: nowrap }
+  #connection { font-size: 0 }
+  #connection i { margin-inline: 3px }
+}

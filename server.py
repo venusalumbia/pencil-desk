@@ -278,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(403,'此设备未获准访问该对话')
             if route.path=='/api/switch':
                 try:
-                    return self.send(200,desks.switch(device,desktop_thread))
+                    return self.send(200,desks.switch(device,desktop_thread,data.get('cached')))
                 except ValueError as exc:
                     return self.error(409,str(exc))
                 except Exception:
