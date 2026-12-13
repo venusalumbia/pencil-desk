@@ -3,6 +3,7 @@ import { indexBlocks, locateSource } from './source-map.js'
 import { marked } from './vendor/conversation/marked.esm.js'
 import DOMPurify from './vendor/conversation/purify.es.js'
 
+const LINE_SNAP_SLOPE = Math.tan(12 * Math.PI / 180)
 const NS = 'http://www.w3.org/2000/svg'
 const INK = '#ad5b38'
 const QUESTION_INK = '#2463b5'
@@ -1170,9 +1171,9 @@ export function createConversation(
     if (active.tool === 'line') {
       const start = active.points[0]
       const dx = Math.abs(p.x - start.x), dy = Math.abs(p.y - start.y)
-      // Snap within about 6 degrees, limiting correction on long strokes.
-      if (dy <= Math.min(12, dx * 0.105)) p.y = start.y
-      else if (dx <= Math.min(12, dy * 0.105)) p.x = start.x
+      // Apply the same angular tolerance to short and long strokes.
+      if (dy <= dx * LINE_SNAP_SLOPE) p.y = start.y
+      else if (dx <= dy * LINE_SNAP_SLOPE) p.x = start.x
       active.points[1] = p
     } else if (length(active.points.at(-1), p) > 0.7) active.points.push(p)
   }

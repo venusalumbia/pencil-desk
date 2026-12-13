@@ -1126,6 +1126,13 @@ test('line tool previews and saves the same snapped Pencil endpoints without dis
     }
     const y = r.y+r.height+1
     await pen('pointerdown',r.x+r.width,y)
+    // 42/200 is just inside 12 degrees, 43/200 just outside.
+    await pen('pointermove',r.x+r.width+200,y+42)
+    const longLine = await geometry(0)
+    assert.equal(longLine[1],longLine[3])
+    await pen('pointermove',r.x+r.width+200,y+43)
+    const outside = await geometry(0)
+    assert.ok(Math.abs(outside[3]-outside[1]-43)<0.1)
     await pen('pointermove',r.x+35,y-20)
     await pen('pointermove',r.x,y+3)
     const horizontal = await geometry(0)
@@ -1135,7 +1142,10 @@ test('line tool previews and saves the same snapped Pencil endpoints without dis
     assert.deepEqual(await geometry(0),horizontal)
     await pen('pointerdown',r.x-100,y+1)
     await pen('pointermove',r.x-75,y-20)
-    await pen('pointermove',r.x-96,y-50)
+    await pen('pointermove',r.x-89,y-49)
+    const tilted = await geometry(1)
+    assert.ok(Math.abs(tilted[2]-tilted[0]-11)<0.1)
+    await pen('pointermove',r.x-90,y-49)
     // Even if WebKit drops the up event, the new down must preserve this endpoint.
     await pen('pointerdown',r.x+90,y)
     const vertical = await geometry(1)
