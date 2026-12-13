@@ -989,7 +989,7 @@ dialog footer {
   border-radius: 50%;
   touch-action: manipulation;
 }
-.railhead #refresh-thread { margin: -12px -8px -12px auto }
+.railhead #thread-controls { margin: -12px -8px -12px auto }
 #refresh-thread:active, #refresh-thread:focus-visible { background: #dfeadb }
 #refresh-thread[aria-busy=true] svg { animation: desk-spin .8s linear infinite }
 @keyframes desk-spin { to { transform: rotate(360deg) } }

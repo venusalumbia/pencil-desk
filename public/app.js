@@ -1,4 +1,4 @@
-import { apiURL, loadWorkspace, setupRefresh, rememberTag, readDesktop } from './thread-switch.js'
+import { apiURL, loadWorkspace, setupRefresh, rememberTag, readSelection } from './thread-switch.js'
 import { setupFreeTools } from './free-tools.js'
 import { reviewFree, freePayload } from './free-review.js'
 import { createVoice } from './voice.js'
@@ -187,7 +187,7 @@ async function request(path, body, target = thread) {
       ? {}
       : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target ? {...body,threadId:target} : body) }
   const response = await fetch(apiURL(path,target), { ...opts, cache:'no-store',
-    signal:AbortSignal.timeout?.(path==='switch' ? 20000 : 15000) })
+    signal:AbortSignal.timeout?.(path==='switch' || path==='vscode/select' ? 20000 : 15000) })
   const data = await response.json()
   if (!response.ok) {
     const e = new Error(data.error || '连接失败')
@@ -821,6 +821,9 @@ function showMainReview(viewOnly=false) {
       $('confirm-review').disabled=busy || all.some(n=>n.groups?.some(g=>!g.ready))
   }
   $('review-title').textContent = (dual?'协作 · ':'发送')+'第 ' + round + ' 轮批注'
+  const project=$('thread-project').textContent
+  $('review-destination').hidden=!project
+  $('review-destination').textContent=project ? project+' ／ '+$('thread-title').textContent : ''
   $('review-hint').textContent=viewOnly?'等待 Mac 发送。需要修改时请先撤回交接。':
     dual?'核对自由标画后暂存，最后在 Mac 的 Codex 里发送。':'核对批注和自由标画后，一起发给 Mac 上的 Codex。'
   $('confirm-review').hidden=viewOnly
@@ -1101,6 +1104,9 @@ function present(data) {
   messages = data.messages || []
   const title = data.title || '当前 Codex 会话'
   $('thread-title').textContent = title
+  $('thread-project').hidden = !data.vscodeProject
+  $('thread-project').textContent = data.vscodeProject ? 'VS Code · '+data.vscodeProject : ''
+  $('thread-controls').classList.toggle('on-vscode',!!data.vscodeProject)
   conversation.setMessages(messages)
   if (previous && previous !== messages.at(-1)?.id)
     unseen = messages.some(m => m.id === previous) ? messages.at(-1)?.id : null
@@ -1327,7 +1333,7 @@ function installWorkspace(result, next) {
   toast(changed ? '已切换至「'+history.title+'」' : '当前对话已更新')
 }
 
-async function refreshThread() {
+async function refreshThread(choice) {
   if (initial || switching) return
   if (busy || $('review').open) return toast('请等待当前提交完成')
   if (drawingInProgress() || conversation.drawing()) return toast('请先完成当前这笔')
@@ -1345,7 +1351,7 @@ async function refreshThread() {
   pendingUpdates.clear()
   try {
     await saveBeforeSwitch()
-    const result=await readDesktop(request)
+    const result=await readSelection(request,choice)
     const next=result.threadId===thread ? null : await loadWorkspace(result,request)
     installWorkspace(result,next)
   } catch (e) {
@@ -1393,7 +1399,7 @@ async function start() {
     }
     renderNotes()
     initial = false
-    refreshControl=setupRefresh(refreshThread)
+    refreshControl=setupRefresh(refreshThread,request)
     syncHandoff()
     setPage(!frozen() && localStorage.getItem(localKey('page')) === 'sketch' ? 'sketch' : 'read')
     setMode(dual && !frozen() && !handoff().done)

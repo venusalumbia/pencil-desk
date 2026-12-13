@@ -290,6 +290,20 @@ class Handler(BaseHTTPRequestHandler):
             tid=parse_qs(route.query).get('thread',[None])[0]
             if tid is not None and not desks.allowed(device,tid):
                 return self.error(403,'此设备未获准访问该对话')
+            if route.path in ('/api/vscode/list','/api/vscode/select'):
+                if not tid or tid!=data.get('threadId'):
+                    return self.error(409,'页面与当前会话不一致，请刷新网页后重试')
+                catalog=desks.vscode
+                try:
+                    if route.path=='/api/vscode/list':
+                        return self.send(200,catalog.list(device.token,tid,data.get('more')))
+                    def selected():
+                        return catalog.resolve(device.token,data.get('choice'))
+                    return self.send(200,desks.switch(device,selected,data.get('cached')))
+                except ValueError as exc:
+                    return self.error(409,str(exc))
+                except Exception:
+                    return self.error(503,'暂时无法读取 VS Code 对话，请检查 Mac 上的 Codex，原页面已保留')
             if route.path=='/api/switch':
                 try:
                     return self.send(200,desks.switch(device,desktop_thread,data.get('cached')))

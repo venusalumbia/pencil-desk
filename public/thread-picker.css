@@ -1,0 +1,165 @@
+#thread-controls {
+  display: flex;
+  gap: 0;
+  align-items: center;
+  flex: none;
+  color: var(--green);
+}
+#thread-controls::before {
+  content: "";
+  height: 16px;
+  width: 1px;
+  background: #cbd6cb;
+  order: 1;
+}
+#choose-thread {
+  order: 2;
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 44px;
+  border: none;
+  border-radius: 10px;
+  color: var(--green);
+  background: transparent;
+  touch-action: manipulation;
+}
+#choose-thread[aria-expanded=true], #choose-thread:active { background: #e1ebdf }
+#choose-thread[aria-expanded=true] svg { transform: rotate(180deg) }
+#thread-project {
+  margin-top: 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+  overflow-wrap: anywhere;
+}
+#thread-project:not([hidden]) + #thread-title { margin-top: 3px }
+.top .on-vscode #choose-thread { background-color: #e2ecdf }
+#review-destination {
+  color: var(--green);
+  background: #ebf2e8;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+  padding: 8px 12px;
+  margin: 12px 0;
+  border-radius: 9px;
+}
+#picker-heading { outline: none }
+#thread-picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(330px, calc(100vw - 20px));
+  padding: 6px;
+  max-width: none;
+  border: 1px solid #cdd8ca;
+  box-shadow: 0 12px 44px #142c212b, 0 2px 7px #142c210a;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+#thread-picker[open] { display: flex; flex-direction: column }
+#thread-picker::backdrop { background: #17292117 }
+#thread-picker.editor-list { width: min(400px, calc(100vw - 20px)); padding-bottom: 10px }
+#thread-picker svg { stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+#thread-picker button { touch-action: manipulation }
+#thread-picker .iconbtn {
+  width: 42px;
+  height: 42px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--green);
+}
+.picker-head { display: flex; flex: none; gap: 2px; align-items: center }
+.picker-head h2 { font-size: 16px; flex: 1 }
+#thread-picker:not(.editor-list) h2 { padding-left: 13px }
+#picker-sources { border-top: 1px solid var(--line); padding-top: 4px; overflow-y: auto }
+#picker-sources button, .vs-thread, #vs-more {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  width: 100%;
+  border-radius: 10px;
+  border: none;
+  background: none;
+  padding: 12px 13px;
+  font-size: 15px;
+  line-height: 1.45;
+  min-height: 48px;
+}
+#picker-sources svg { width: 22px; height: 22px; color: var(--green) }
+#picker-sources .picker-next { width: 17px; margin-left: auto }
+#picker-sources span { font-weight: 580 }
+#picker-sources small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); font-weight: 400 }
+#vs-browser { display: flex; flex-direction: column; min-height: 0 }
+.vs-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #687b70;
+  margin: 5px 8px 8px;
+  padding: 0 12px;
+  background: #eff2eb;
+  border-radius: 10px;
+}
+.vs-search:focus-within { box-shadow: 0 0 0 2px #94b299 }
+#vs-search {
+  width: 100%;
+  min-width: 0;
+  height: 41px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  outline: 0;
+  font-size: 16px;
+  color: var(--ink);
+}
+#vs-scroll {
+  max-height: min(58dvh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 6px;
+}
+.vs-project {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--green);
+  padding: 10px 10px 3px;
+  overflow-wrap: anywhere;
+}
+.vs-project::before {
+  content: "";
+  display: inline-block;
+  width: 13px;
+  height: 10px;
+  vertical-align: 0;
+  margin-right: 8px;
+  border: 1.4px solid currentColor;
+  border-radius: 2px;
+  clip-path: polygon(0 0, 40% 0, 54% 21%, 100% 21%, 100% 100%, 0 100%);
+  background: currentColor;
+  opacity: .72;
+}
+#vs-list section+section { border-top: 1px solid var(--line); margin-top: 3px }
+.vs-thread span { flex: 1; overflow-wrap: anywhere }
+.vs-thread small { flex: none; color: var(--muted); font-size: 12px }
+.vs-thread[aria-current=true] { background: #e3efe4; color: #1b593e }
+.vs-thread[aria-current=true] small { color: var(--green); font-weight: 600 }
+#vs-status { text-align: center; padding: 12px 10px 6px; line-height: 1.65 }
+#vs-more { justify-content: center; font-size: 14px; color: var(--green) }
+#thread-picker button:active { background: #e4eddf }
+@media (hover: hover) {
+  #thread-picker button:hover { background: #edf3e9 }
+}
+@media (max-width: 425px) {
+  #thread-controls #refresh-thread, #choose-thread { width: 34px }
+  .top .navtabs button { padding-inline: 6px }
+  .top #connection { display: none }
+}
+@media (max-width: 342px) {
+  #thread-controls #refresh-thread, #choose-thread { width: 30px }
+  .top .navtabs button { padding-inline: 4px }
+  .top #dual { padding-inline: 4px; gap: 4px }
+}

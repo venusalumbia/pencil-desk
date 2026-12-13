@@ -11,7 +11,8 @@ import time
 from uuid import UUID
 from weakref import WeakValueDictionary
 
-from bridge import Bridge
+from bridge import Bridge, _RPC
+from ide_threads import VSCodeCatalog
 from handoff_gate import HandoffGate
 
 POOL = ThreadPoolExecutor(max_workers=4)
@@ -176,12 +177,12 @@ class Workspaces:
         self.root = root
         self.home_dir = home_dir or root/home
         self.factory = factory
+        self.vscode = VSCodeCatalog(_RPC, excluded=self._question_threads)
         self.lock = threading.Lock()
         self.live = WeakValueDictionary()
         self.recent = deque(maxlen=3)
         self.gate = HandoffGate(root)
-        default = self.get(home)
-        self.gate.refresh()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.devices = root/'devices.sqlite3'
         with database(self.devices) as c:
             c.executescript("""
@@ -189,7 +190,11 @@ class Workspaces:
                     token TEXT PRIMARY KEY, expires REAL, home TEXT);
                 CREATE TABLE IF NOT EXISTS grants(
                     token TEXT, thread TEXT, PRIMARY KEY(token,thread));
+                CREATE TABLE IF NOT EXISTS question_threads(thread TEXT PRIMARY KEY);
             """)
+        default = self.get(home)
+        self.gate.refresh()
+        with database(self.devices) as c:
             # Reuse active pairings without extending their lifetime. Existing
             # databases may retain an unused approval column from the old UI.
             with default.db() as old:
@@ -199,6 +204,16 @@ class Workspaces:
             c.execute('DELETE FROM devices WHERE expires<=?',(time.time(),))
             c.execute('DELETE FROM grants WHERE token NOT IN (SELECT token FROM devices)')
 
+    def _record_question(self, tid):
+        # A standalone read-only fork inherits the editor's origin and preview.
+        # Its ID is the only reliable way to distinguish it from a user branch.
+        with database(self.devices) as c:
+            c.execute('INSERT OR IGNORE INTO question_threads VALUES (?)',(tid,))
+
+    def _question_threads(self):
+        with database(self.devices) as c:
+            return {r[0] for r in c.execute('SELECT thread FROM question_threads')}
+
     def get(self, tid):
         tid = str(UUID(tid))
         with self.lock:
@@ -206,7 +221,10 @@ class Workspaces:
             if desk is None:
                 folder = self.home_dir if tid == self.home else self.root/tid
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-                desk = Workspace(folder/'desk.sqlite3', self.factory(tid, folder), self.gate)
+                adapter = self.factory(tid, folder)
+                if isinstance(adapter,Bridge):
+                    adapter.on_question = self._record_question
+                desk = Workspace(folder/'desk.sqlite3', adapter, self.gate)
                 self.live[tid] = desk
             if desk in self.recent:
                 self.recent.remove(desk)
@@ -238,7 +256,8 @@ class Workspaces:
                                   (device.token,tid)).fetchone())
 
     def switch(self, device, current, cached=None):
-        # The browser can name a previously visited thread, never grant a new one.
+        # Only a Mac route or a revalidated, device-scoped VS Code choice
+        # can grant a new thread. Never trust a browser-provided UUID here.
         target = current()
         desk = self.get(target)
         _,payload,tag = desk.history_response(force=True)

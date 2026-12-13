@@ -14,6 +14,7 @@ import shutil
 import shlex
 import sqlite3
 import read_note
+from ide_threads import vscode_project
 import setup_hook
 import stat
 import subprocess
@@ -554,6 +555,7 @@ class Bridge:
         self.state_dir = Path(data_dir) / 'codex-receipts'
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.consumer_lock = threading.Lock()
+        self.on_question = None
         self.sources = ()
         self.cwd = None
 
@@ -676,7 +678,11 @@ class Bridge:
                 m['sourceVersion'] = read_note.version(m['text'])
             self.sources = tuple({'id':m['id'],'role':m['role'],'text':m['text'],
                                   'turnId':turns.get(m['id'])} for m in messages)
-            return {'title':title,'messages':messages}
+            history={'title':title,'messages':messages}
+            project=vscode_project(thread)
+            if project:
+                history['vscodeProject']=project
+            return history
 
     @contextmanager
     def _journal(self, job_id):
@@ -814,7 +820,7 @@ class Bridge:
                                   'queueId':receipt['queuedSubmission']['id'],'clientId':client_id}
                         state['result'] = result
                         save()
-                        threading.Thread(target=self._keep_consumer,daemon=True).start()
+                        threading.Thread(target=self._keep_consumer,args=(result,),daemon=True).start()
                         return result
                     state['turn'] = receipt['turn']['id']
                     save()
@@ -850,6 +856,8 @@ class Bridge:
             child = rpc.call('thread/fork',params)['thread']
         if child['id'] == self.thread_id or child.get('forkedFromId') != self.thread_id:
             raise BridgeError('fork_mismatch','Codex 返回的分支与源会话不匹配，未向该分支提问。')
+        if self.on_question:
+            self.on_question(child['id'])
         return child
 
     @staticmethod
@@ -863,27 +871,115 @@ class Bridge:
             time.sleep(0.8)
         raise BridgeError('answer_timeout',f'侧聊仍未返回答复。会话编号 {target}。',True)
 
-    def _keep_consumer(self):
-        # A desktop writer drains its own durable queue after the current
-        # turn. If the thread is closed, temporarily resume it and let Codex
-        # drain the queue in order without steering or forcing a new turn.
+    def _keep_consumer(self, accepted=None):
+        """Own an abandoned queue only while it still has a submission."""
+        target = {'threadId': self.thread_id}
         try:
             with self.consumer_lock, _RPC() as rpc:
-                source = rpc.call('thread/resume',{'threadId':self.thread_id,'excludeTurns':True})['thread']
+                def pending():
+                    # Keep only identifiers. A long queue can include images
+                    # and our batch need not be on the first page.
+                    result, cursor = {}, None
+                    while True:
+                        page = rpc.call('thread/queue/list', dict(target, limit=20, cursor=cursor))
+                        result.update((q['id'], q.get('clientUserMessageId')) for q in page['data'])
+                        if not page.get('nextCursor') or page['nextCursor'] == cursor:
+                            return result
+                        cursor = page['nextCursor']
+
+                retry = 0.5
                 while True:
-                    queued = rpc.call('thread/queue/list',{'threadId':self.thread_id,'limit':1})['data']
-                    if not queued and source['status']['type'] == 'idle':
-                        return
-                    # A newly opened writer may already have queued inputs on disk.
-                    # Start the oldest entry; preserve the order chosen by the user.
-                    if queued and source['status']['type'] == 'idle':
-                        first = queued[0]
-                        receipt = rpc.call('thread/queue/start',{
-                            'threadId':self.thread_id,'queuedSubmissionId':first['id']})
-                        rpc.wait_completed(self.thread_id,receipt['turn']['id'],timeout=86400)
-                    else:
-                        time.sleep(1)
-                    source = rpc.call('thread/read',{'threadId':self.thread_id})['thread']
+                    before = pending()
+                    if not before or (accepted and accepted['queueId'] not in before):
+                        return  # The editor already took or removed this submission.
+                    try:
+                        rpc.call('thread/resume', dict(target, excludeTurns=True))
+                        break
+                    except _RpcError as exc:
+                        if exc.code != 'thread_busy':
+                            raise
+                        # The active client can close with our input pending.
+                        # Do not steer or restart its current turn.
+                        time.sleep(retry)
+                        retry = min(retry*2, 5)
+
+                if accepted:
+                    before[accepted['queueId']] = accepted['clientId']
+                self._drain(rpc, before, pending)
         except BridgeError:
-            # Queue acceptance was already confirmed independently of ownership.
+            # A durable receipt already exists. Never enqueue the same input again.
             return
+
+    def _drain(self, rpc, before, pending):
+        """A queue can empty *inside* resume, before the turn reports active.
+        Closing stdio in that gap interrupts the answer. Track the actual user
+        message through completion, even across automatic claims of later jobs.
+        """
+        target = {'threadId': self.thread_id}
+        waiting = {}
+        absent_since = None
+        errors = 0
+        while True:
+            waiting.update((key, client) for key, client in before.items() if client)
+            try:
+                queued = pending()
+                source = rpc.call('thread/read', target)['thread']
+                idle = source['status']['type'] == 'idle'
+                claimed = waiting.keys() - queued.keys()
+                if idle and claimed:
+                    finished = self._finished_inputs(rpc, source, len(claimed))
+                    for key in list(claimed):
+                        if waiting[key] in finished:
+                            del waiting[key]
+                            claimed.remove(key)
+                errors = 0
+            except _RpcError:
+                # A temporary read error must not close the writer mid-turn.
+                errors += 1
+                if errors > 5:
+                    raise
+                time.sleep(0.3 * errors)
+                continue
+
+            if not idle or not claimed:
+                absent_since = None
+            elif absent_since is None:
+                absent_since = time.monotonic()
+            elif time.monotonic() - absent_since >= 15:
+                # The editor can also delete an unclaimed entry. Only give up
+                # after continuous idle with no matching completion.
+                for key in claimed:
+                    del waiting[key]
+                claimed.clear()
+                absent_since = None
+
+            if idle and not claimed:
+                if not queued:
+                    return
+                head = next(iter(queued))
+                if head == next(iter(before), None):
+                    # Older servers may require starting the oldest entry.
+                    # Never start the next entry if auto-drain won the race.
+                    try:
+                        result = rpc.call('thread/queue/start', dict(target, queuedSubmissionId=head))
+                    except _RpcError:
+                        if head == next(iter(pending()), None):
+                            raise
+                    else:
+                        rpc.wait_completed(self.thread_id, result['turn']['id'], timeout=86400)
+                        waiting.pop(head, None)
+                        del queued[head]
+            before = queued
+            time.sleep(0.15 if idle else 0.8)
+
+    def _finished_inputs(self, rpc, source, count):
+        target = {'threadId': self.thread_id}
+        if source.get('historyMode') == 'legacy':
+            recent = rpc.call('thread/read', dict(target, includeTurns=True))['thread']['turns']
+        else:
+            recent = rpc.call('thread/turns/list', dict(target, sortDirection='desc',
+                              itemsView='summary', limit=min(40, count+2)))['data']
+        # An interrupted projection with no completedAt is normal during startup.
+        return {item.get('clientId') for turn in recent
+                if turn.get('completedAt') is not None and turn['status'] != 'inProgress'
+                for item in turn['items'] if item['type'] == 'userMessage'}
