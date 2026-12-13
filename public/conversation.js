@@ -823,7 +823,7 @@ export function createConversation(
   // Keep the original text/image anchor and pending capture. Re-project
   // against the current message when redoing after scrolling or reflow.
   function undoGesture() {
-    const selection = active ? (active.points.length > 1 ? select(active.points) : null) : pending || marks.pop()
+    const selection = active ? (active.points.length > 1 ? select(active.points, active.tool) : null) : pending || marks.pop()
     cancel(false)
     if (!selection) return null
     const { anchor, picture } = selection
@@ -904,16 +904,21 @@ export function createConversation(
     restoreView(view)
     invalidate()
   }
-  function select(loop) {
+  function select(loop, strokeTool = tool) {
     const box = bounds(loop)
     const diagonal = Math.hypot(box.width, box.height)
     if (diagonal < 9) return null
-    const open = tool === 'underline' || tool === 'vertical' || Math.min(box.width, box.height) < 4 ||
+    // Straighten the ink independently from interpreting the selection.
+    // A deliberate diagonal is still a line, but needn't select entire rows.
+    const line = strokeTool === 'line'
+    const underline = line && box.width >= 2 * box.height
+    const margin = line && box.height >= 2 * box.width
+    const open = line || Math.min(box.width, box.height) < 4 ||
       length(loop[0], loop.at(-1)) > diagonal * 0.6
-    const vertical = tool === 'vertical' || (tool === 'auto' && open && box.height>=25 &&
+    const vertical = margin || (strokeTool === 'auto' && open && box.height>=25 &&
       box.height > box.width*2.2 && Math.abs(loop[0].y-loop.at(-1).y) > box.height*0.75)
     if (!open && box.width * box.height < 65) return null
-    const search = open ? padBounds(box, tool==='underline' ? 16 : 10) : box
+    const search = open ? padBounds(box, underline ? 16 : 10) : box
     const pick = vertical ? {...search,left:search.left-60,right:search.right+60} : search
     let item = null,
       best = 0,
@@ -929,14 +934,18 @@ export function createConversation(
     if (!item) return null
     const body = item.body
     const image = hitImage(body, loop, open ? padBounds(box, 1) : box)
-    const verticalSelection = vertical && !image && verticalHit(body,box,tool==='vertical')
-    const hit = verticalSelection?.hit || hitText(body,loop,search,open,tool==='underline')
+    const verticalSelection = vertical && !image && verticalHit(body,box,margin)
+    const hit = verticalSelection?.hit || hitText(body,loop,search,open,underline)
     const target = verticalSelection ? {locator:{
       kind:'lines', sample:compact(hit.quote.split('\n')[0]).slice(0,48),
       label:rowBoxes(hit.rects).length+' 行'
     }} : !image && structure(body, hit, loop, box, open)
     const reference = image ? 'image' : target?.rect ? 'marker' : hit.rects.length ? 'text' : 'body'
-    const r = image?.rect || target?.rect || (hit.rects.length ? union(hit.rects) : body.getBoundingClientRect())
+    // WebKit can round individual glyphs differently from a full text range.
+    // Use the same reference as getGeometry so the endpoint stays put on lift.
+    const ranges = line && reference === 'text' ? spanRects(body, {spans: hit.spans}) : []
+    const rects = ranges.length ? ranges : hit.rects
+    const r = image?.rect || target?.rect || (rects.length ? union(rects) : body.getBoundingClientRect())
     const full = body.innerText
     const plain = body.textContent,
       spans = hit.spans,
@@ -953,7 +962,7 @@ export function createConversation(
       spans,
       reference,
       ink: localPoints(shrinkPoints(loop), r),
-      rows: rowBoxes(hit.rects).length,
+      rows: rowBoxes(rects).length,
       sourceWidth: r.width
     }
     if (target?.locator) {
@@ -1002,10 +1011,10 @@ export function createConversation(
     }
     const separated = spans.some((s,i) => i && plain.slice(spans[i-1].end,s.start).trim())
     const ambiguous = !target || separated || (item.sourceVersion && !anchor.sourceRef)
-    const capture = tool === 'free' || !!image || !!ambiguous || anchor.strokeKind === 'mark' ||
+    const capture = strokeTool === 'free' || !!image || !!ambiguous || anchor.strokeKind === 'mark' ||
       existing.some((g) => areaOverlap(padBounds(g.box, 2), search))
     anchor.confidence = capture ? 'low' : 'high'
-    const picture = capture && !tool ? snapshot(body, [loop], box, image, existing).catch(() => null) : null
+    const picture = capture && !strokeTool ? snapshot(body, [loop], box, image, existing).catch(() => null) : null
     return { anchor, picture, body, image, existing }
   }
   // The second diagonal of an X crosses the middle of the first stroke
@@ -1115,13 +1124,13 @@ export function createConversation(
       if (active.pointerType !== 'pen' || pointerType !== 'pen') return false
       // A new Pencil contact is a stroke boundary even if both end events
       // went missing. Keep the selection, but never submit a partial arrow.
-      if (!pending) finishPointer(active.points.at(-1), true)
+      if (!pending) finishPointer(null, true)
       else active = null
     }
     pencilContact = null
     finger = fingerPlacement = null
     stopMomentum()
-    active = { id, pointerType, started, points: [eventPoint(point)] }
+    active = { id, pointerType, started, tool, points: [eventPoint(point)] }
     schedule()
     return true
   }
@@ -1158,7 +1167,14 @@ export function createConversation(
   }
   function addPoint(e) {
     const p = eventPoint(e)
-    if (length(active.points.at(-1), p) > 0.7) active.points.push(p)
+    if (active.tool === 'line') {
+      const start = active.points[0]
+      const dx = Math.abs(p.x - start.x), dy = Math.abs(p.y - start.y)
+      // Snap within about 6 degrees, limiting correction on long strokes.
+      if (dy <= Math.min(12, dx * 0.105)) p.y = start.y
+      else if (dx <= Math.min(12, dy * 0.105)) p.x = start.x
+      active.points[1] = p
+    } else if (length(active.points.at(-1), p) > 0.7) active.points.push(p)
   }
   // In annotation mode the browser must not take a Pencil stroke for a pan.
   // One finger still scrolls the document, two fingers retain native zoom.
@@ -1200,9 +1216,10 @@ export function createConversation(
     schedule()
   }
   function finishPointer(end, interrupted = false) {
-    addPoint(end)
+    if (!interrupted) addPoint(end)
     const id = active.id
     const pts = active.points
+    const strokeTool = active.tool
     active = null
     if (id != null && thread.hasPointerCapture?.(id)) thread.releasePointerCapture(id)
     if (pending) {
@@ -1216,8 +1233,8 @@ export function createConversation(
       schedule()
       return
     }
-    if (tool) {
-      const selection = select(pts)
+    if (strokeTool) {
+      const selection = select(pts, strokeTool)
       if (selection) {
         marks.push({anchor:selection.anchor,picture:selection.picture})
         onMark()

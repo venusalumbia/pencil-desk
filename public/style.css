@@ -318,6 +318,7 @@ main {
   display: none;
 }
 #gesture-help {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -326,6 +327,27 @@ main {
   background: #eef3e5;
   color: var(--green);
   font-size: 12px;
+}
+#line-hint {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 95%;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: #243c32;
+  color: white;
+  font-size: 14px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 6;
+  animation: line-hint-fade 3s ease-out forwards;
+}
+@keyframes line-hint-fade {
+  0%, 90% { opacity: 1 }
+  100% { opacity: 0 }
 }
 .annotation-history {
   flex: none;

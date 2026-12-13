@@ -480,6 +480,7 @@ function setMode(value) {
   $('mode').setAttribute('aria-pressed', String(mode))
   $('mode').textContent = mode ? '✓ 结束批注' : '✎ 批注模式'
   $('gesture-help').hidden = !mode || page !== 'read'
+  if (!mode) lineHint.hidden = true
   $('mode-label').textContent = mode ? '批注中' : '阅读'
   refreshSend()
 }
@@ -499,6 +500,7 @@ function setPage(p) {
   $('view-label').textContent = p === 'read' ? '对话' : '草图'
   $('mode-label').hidden = p !== 'read'
   $('gesture-help').hidden = !mode || p !== 'read'
+  if (p !== 'read') lineHint.hidden = true
   refreshHistory()
   refreshJump()
   if (p === 'sketch' && !sketchWidget) mountSketch()
@@ -1113,10 +1115,16 @@ function resizeImage(file) {
 }
 $('read-tab').onclick = () => setPage('read')
 $('sketch-tab').onclick = () => setPage('sketch')
+const lineHint = $('line-hint')
+lineHint.onanimationend = () => { lineHint.hidden = true }
 conversation.setTool('auto')
 for (const button of $('mark-tools').querySelectorAll('button')) {
   button.onclick = () => {
     conversation.setTool(button.dataset.tool)
+    lineHint.hidden = button.dataset.tool !== 'line'
+    if (!lineHint.hidden) {
+      for (const animation of lineHint.getAnimations()) animation.currentTime = 0
+    }
     for (const tool of $('mark-tools').children) tool.setAttribute('aria-pressed',String(tool===button))
   }
 }

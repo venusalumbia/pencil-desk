@@ -1035,7 +1035,7 @@ test('grouped marks: edge snap, braces, undo, settings, badges, one payload',asy
     await $('#mode').tap()
     assert.ok(!await $('#auto-expand').isChecked())
     await page.setViewportSize({width:820,height:1100})
-    await $('[data-tool="vertical"]').tap()
+    await $('#mark-tools [data-tool="line"]').tap()
     const a=await $('ol li').first().boundingBox(), b=await $('ol li').nth(1).boundingBox()
     await pen([[a.x+200,a.y],[a.x+200,b.y+b.height]])
     await create.tap()
@@ -1049,7 +1049,7 @@ test('grouped marks: edge snap, braces, undo, settings, badges, one payload',asy
     assert.match(await create.innerText(),/2 笔/)
     await create.tap()
     await $('.pd-main-pin').nth(2).waitFor()
-    await $('[data-tool="underline"]').tap()
+    await $('#mark-tools [data-tool="line"]').tap()
     for (const index of [2,3]) {
       const line=await $('ol li').nth(index).evaluate(el=>{
         const range=document.createRange()
@@ -1079,6 +1079,83 @@ test('grouped marks: edge snap, braces, undo, settings, badges, one payload',asy
     assert.deepEqual(errors,[])
   } finally {
     history.messages[1].text=original
+    await browser.close()
+    server.close()
+  }
+})
+
+test('line tool previews and saves the same snapped Pencil endpoints without distorting diagonals', async () => {
+  const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine = process.env.TEST_BROWSER || 'chromium'
+  const {server} = fixture()
+  await new Promise(ok => server.listen(0,'127.0.0.1',ok))
+  const browser = await engines[engine].launch({executablePath:engine==='chromium'?process.env.CHROME_BIN:undefined})
+  try {
+    const page = await browser.newPage({viewport:{width:1024,height:768},hasTouch:true,isMobile:true})
+    page.setDefaultTimeout(4500)
+    const $ = s => page.locator(s)
+    await page.goto('http://127.0.0.1:'+server.address().port)
+    const target = $('.pd-message-body strong')
+    await target.waitFor()
+    await $('#mode').tap()
+    assert.deepEqual(await $('#mark-tools button').allTextContents(),['自动识别','直线','自由标画'])
+    const line = $('#mark-tools [data-tool="line"]')
+    const hint = $('#line-hint')
+    const r = await target.boundingBox()
+    await line.tap()
+    assert.ok(await hint.isVisible())
+    assert.match(await hint.innerText(),/横划.*文字.*竖划.*多行/)
+    assert.ok((await hint.boundingBox()).y < 240)
+    assert.equal(await hint.evaluate(el=>getComputedStyle(el).pointerEvents),'none')
+    assert.deepEqual(await target.boundingBox(),r)
+    await $('#mark-tools [data-tool="free"]').tap()
+    assert.ok(await hint.isHidden())
+    await line.tap()
+    async function pen(type, x, y) {
+      await target.evaluate((el,[type,clientX,clientY])=>{
+        el.dispatchEvent(new PointerEvent(type,{pointerId:21,pointerType:'pen',button:0,
+          clientX,clientY,bubbles:true,cancelable:true}))
+      },[type,x,y])
+    }
+    async function geometry(index) {
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))
+      const d = await $('.pd-preview').nth(index).getAttribute('d')
+      const numbers = d.match(/-?[\d.]+/g).map(Number)
+      assert.equal(numbers.length,4,d)
+      return numbers
+    }
+    const y = r.y+r.height+1
+    await pen('pointerdown',r.x+r.width,y)
+    await pen('pointermove',r.x+35,y-20)
+    await pen('pointermove',r.x,y+3)
+    const horizontal = await geometry(0)
+    assert.equal(horizontal[1],horizontal[3])
+    assert.ok(horizontal[0]>horizontal[2])
+    await pen('pointerup',r.x,y+3)
+    assert.deepEqual(await geometry(0),horizontal)
+    await pen('pointerdown',r.x-100,y+1)
+    await pen('pointermove',r.x-75,y-20)
+    await pen('pointermove',r.x-96,y-50)
+    // Even if WebKit drops the up event, the new down must preserve this endpoint.
+    await pen('pointerdown',r.x+90,y)
+    const vertical = await geometry(1)
+    assert.equal(vertical[0],vertical[2])
+    assert.ok(vertical[1]>vertical[3])
+    await pen('pointermove',r.x+127,y-29)
+    await pen('pointerup',r.x+155,y+30)
+    const diagonal = await geometry(2)
+    assert.ok(Math.abs(diagonal[2]-diagonal[0]-65)<0.1)
+    assert.ok(Math.abs(diagonal[3]-diagonal[1]-30)<0.1)
+    await $('#undo-annotation').tap()
+    await $('#redo-annotation').tap()
+    assert.deepEqual(await geometry(2),diagonal)
+    await hint.waitFor({state:'hidden'})
+    assert.equal(await line.getAttribute('aria-pressed'),'true')
+    await $('#create-note').tap()
+    await $('.pd-main-pin').waitFor()
+    const ink = await $('[data-note-ink]').evaluateAll(paths=>paths.map(p=>p.getAttribute('d').match(/-?[\d.]+/g).map(Number)))
+    assert.deepEqual(ink,[horizontal,vertical,diagonal])
+  } finally {
     await browser.close()
     server.close()
   }
