@@ -1213,16 +1213,11 @@ async function refreshThread() {
   updateTimer=null
   polling=false
   pendingUpdates.clear()
-  let code
   try {
     await saveBeforeSwitch()
     const result=await readDesktop(request)
-    if (result.approvalCode) {
-      code=result.approvalCode
-    } else {
-      const next=result.threadId===thread ? null : await loadWorkspace(result,request)
-      installWorkspace(result,next)
-    }
+    const next=result.threadId===thread ? null : await loadWorkspace(result,request)
+    installWorkspace(result,next)
   } catch (e) {
     if (e.status===401) gate(e.message)
     else toast(e instanceof TypeError || e.name==='TimeoutError' ? '暂时无法连接 Mac，已保留当前页面' : e.message)
@@ -1231,7 +1226,6 @@ async function refreshThread() {
     refreshControl.busy(false)
     connectUpdates()
   }
-  if (code) refreshControl.authorize(code)
 }
 
 async function start() {

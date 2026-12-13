@@ -12,7 +12,8 @@ export function rememberTag(tag) {
 
 export async function readDesktop(request) {
   const result = await request('switch',{cached:[...cached]})
-  if (result.approvalCode || result.history) return result
+  if (result.history) return result
+  if (!result.threadId || !result.tag) throw new Error('未读取到对话，请确认 Mac 上的擘画师已更新')
   const local = await read('pencil.'+result.threadId+'.history').catch(()=>null)
   if (local?.tag===result.tag && local?.data?.messages?.length) {
     rememberTag(result.tag)
@@ -54,7 +55,6 @@ export async function loadWorkspace(result, request) {
 
 export function setupRefresh(run) {
   const button=document.getElementById('refresh-thread')
-  const permission=document.getElementById('switch-permission')
   const small=matchMedia('(max-width: 850px)')
   const place=()=>{
     const parent=small.matches ? '.top' : '.railhead'
@@ -65,20 +65,11 @@ export function setupRefresh(run) {
   small.addEventListener('change',place)
   button.disabled=false
   button.onclick=run
-  document.getElementById('switch-cancel').onclick=()=>permission.close()
-  document.getElementById('switch-continue').onclick=()=>{
-    permission.close()
-    run()
-  }
   return {
     busy(value) {
       button.disabled=value
       button.setAttribute('aria-busy',String(value))
       document.getElementById('workbench').inert=value
-    },
-    authorize(code) {
-      document.getElementById('switch-code').textContent=code
-      permission.showModal()
     }
   }
 }

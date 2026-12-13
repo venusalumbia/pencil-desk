@@ -267,10 +267,6 @@ class Handler(BaseHTTPRequestHandler):
                 desks.pair(digest(session))
                 return self.send(200,{'ok':True},extra=[('Set-Cookie',f'{self.cookie_name}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000' + ('; Secure' if self.secure else ''))])
             route=urlsplit(self.path)
-            if route.path=='/api/approve-switch':
-                if not self.local_admin() or not desks.approve(str(data.get('code',''))):
-                    return self.error(403,'请在 Mac 本机输入 iPad 上最新的六位授权码')
-                return self.send(200,{'ok':True})
             device=self.auth()
             if not device: return self.error(401,'请重新配对')
             tid=parse_qs(route.query).get('thread',[None])[0]
@@ -283,8 +279,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(409,str(exc))
                 except Exception:
                     return self.error(503,'暂时无法读取 Mac 对话，原页面已保留')
-            # v0.4 clients could post without a thread only to their original workspace.
-            if tid != data.get('threadId') or (tid is None and device.approved):
+            if route.path not in ('/api/docs','/api/jobs'):
+                return self.error(404,'路径不存在')
+            # v0.4 clients can write only to their home. After the first
+            # refresh, every write must explicitly name its destination.
+            if tid != data.get('threadId') or (tid is None and desks.has_switched(device)):
                 return self.error(409,'页面与提交的会话不一致，请刷新网页后重试')
             desk=desks.get(tid or device.home)
             if route.path=='/api/docs':
@@ -335,7 +334,6 @@ class Handler(BaseHTTPRequestHandler):
                         (id_,)).fetchone())
                 desk.submit(id_)
                 return self.send(202,receipt)
-            return self.error(404,'路径不存在')
         except (BrokenPipeError,ConnectionResetError):
             pass
         except (ValueError,TypeError,KeyError) as exc: self.error(400,str(exc)[:300])

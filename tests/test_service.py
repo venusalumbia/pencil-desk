@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
 from unittest.mock import patch
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -204,23 +206,16 @@ class SwitchingTest(unittest.TestCase):
     tearDown=TestService.tearDown
     req=TestService.req
 
-    def authorize(self):
-        code,info,_=self.req('/api/switch',{})
-        self.assertEqual(code,200,info)
-        self.assertRegex(info['approvalCode'],r'^\d{6}$')
-        body={'code':info['approvalCode']}
-        self.assertEqual(self.req('/api/approve-switch',body,{'Origin':'http://example.org'})[0],403)
-        self.assertEqual(self.req('/api/approve-switch',body)[0],200)
-        self.assertEqual(self.req('/api/approve-switch',body)[0],403)
-
     def test_device_grants_do_not_reveal_other_conversations(self):
-        self.authorize()
         b=str(uuid.uuid4())
         self.assertEqual(self.req('/api/history?thread='+b)[0],403)
         self.assertEqual(self.req('/api/switch',{},headers={'Cookie':''})[0],401)
+        self.assertEqual(self.req('/api/switch',{},headers={'Origin':'http://example.org'})[0],403)
+        self.assertEqual(self.req('/api/approve-switch',{'code':'123456'})[0],404)
         with patch('server.desktop_thread',return_value=b):
             status,info,_=self.req('/api/switch',{})
             self.assertEqual(status,200)
+            self.assertNotIn('approvalCode',info)
             self.assertEqual(info['threadId'],b)
             self.assertTrue(info['history']['messages'])
         self.assertEqual(self.req('/api/session?thread='+b)[1]['threadId'],b)
@@ -228,11 +223,35 @@ class SwitchingTest(unittest.TestCase):
         second=self.req('/api/pair',{'code':'second'})[2]['Set-Cookie'].split(';')[0]
         for route in ('history','docs','events','jobs'):
             self.assertEqual(self.req('/api/'+route+'?thread='+b,headers={'Cookie':second})[0],403)
-        self.assertIn('approvalCode',self.req('/api/switch',{},headers={'Cookie':second})[1])
-        self.assertNotIn('approvalCode',self.req('/api/session')[1])
+        with patch('server.desktop_thread',return_value=b):
+            self.assertEqual(self.req('/api/switch',{},headers={'Cookie':second})[1]['threadId'],b)
+        self.assertEqual(self.req('/api/history?thread='+b,headers={'Cookie':second})[0],200)
+
+    def test_existing_pairings_skip_code_without_extending_their_expiry(self):
+        folder=Path(self.tmp.name)/'upgrade'
+        folder.mkdir()
+        now=time.time()
+        users=[('old',0,now+60),('previously-approved',1,now+60),('expired',1,now-60)]
+        with closing(sqlite3.connect(folder/'devices.sqlite3')) as c, c:
+            c.execute('CREATE TABLE devices(token TEXT PRIMARY KEY, expires REAL, home TEXT, approved INTEGER DEFAULT 0)')
+            c.executemany('INSERT INTO devices VALUES (?,?,?,?)',[
+                (server.digest(name),expiry,self.home,flag) for name,flag,expiry in users])
+        server.desks=server.Workspaces(self.home,folder,self.factory)
+        target=str(uuid.uuid4())
+        with patch('server.desktop_thread',return_value=target) as current:
+            for name in ('old','previously-approved'):
+                headers={'Cookie':'desk_session='+name}
+                status,result,_=self.req('/api/switch',{},headers=headers)
+                self.assertEqual((status,result.get('threadId')),(200,target))
+                self.assertNotIn('approvalCode',result)
+            current.reset_mock()
+            self.assertEqual(self.req('/api/switch',{},headers={'Cookie':'desk_session=expired'})[0],401)
+            current.assert_not_called()
+        with closing(sqlite3.connect(folder/'devices.sqlite3')) as c:
+            self.assertEqual(dict(c.execute('SELECT token,expires FROM devices')),
+                             {server.digest(name):expiry for name,_,expiry in users if expiry>now})
 
     def test_empty_missing_or_moving_route_leaves_old_thread_alone(self):
-        self.authorize()
         b=str(uuid.uuid4())
         old=self.req('/api/session')[1]['threadId']
         for signal in [ValueError('没有可读对话'),[b,old]]:
@@ -245,7 +264,6 @@ class SwitchingTest(unittest.TestCase):
         self.assertEqual(self.req('/api/session')[1]['threadId'],old)
 
     def test_switch_reuses_only_a_matching_snapshot_after_revalidation(self):
-        self.authorize()
         with patch('server.desktop_thread',return_value=self.home):
             original=self.req('/api/switch',{})[1]
             hint={'cached':[original['tag']]}
@@ -259,8 +277,6 @@ class SwitchingTest(unittest.TestCase):
     def test_delayed_question_and_send_stay_with_page_when_desktop_changes(self):
         a=self.req('/api/session')[1]['threadId']
         b=str(uuid.uuid4())
-        self.authorize()
-        self.assertEqual(self.req('/api/jobs',{'kind':'batch'})[0],409)
         def save(t):
             return self.req('/api/docs?thread='+t,dict(threadId=t,id='same',value={'text':t},version=0))
         def job(t,kind):
@@ -281,6 +297,8 @@ class SwitchingTest(unittest.TestCase):
             self.assertEqual(self.req('/api/jobs?thread='+a,job(a,'question'))[0],202)
             self.assertTrue(started.wait(2))
             self.assertEqual(self.req('/api/switch?thread='+a,{'threadId':a})[1]['threadId'],b)
+            self.assertEqual(self.req('/api/jobs',job(a,'batch') | {'threadId':None})[0],409)
+            self.assertEqual(self.req('/api/docs',{'id':'test','value':{}})[0],409)
             self.assertEqual(self.req('/api/docs?thread='+b)[1],[])
             self.assertEqual(save(b)[0],200)
             self.assertEqual(self.req('/api/jobs?thread='+b,job(a,'batch'))[0],409)
@@ -304,12 +322,16 @@ class SwitchingTest(unittest.TestCase):
         self.assertEqual(self.req('/api/docs?thread='+b)[1][0]['value']['text'],b)
 
 
-    def test_device_upgrade_does_not_grant_another_workspace(self):
+    def test_v04_pairing_can_switch_only_to_the_desktop_target(self):
         with self.desk.db() as c:
             c.execute('INSERT INTO sessions VALUES (?,?)',(server.digest('legacy'),time.time()+60))
             c.execute("INSERT INTO docs VALUES ('d',5,'{}')")
         server.desks=server.Workspaces(self.home,Path(self.tmp.name),self.factory)
         old={'Cookie':'desk_session=legacy'}
         self.assertEqual(self.req('/api/docs',headers=old)[1][0]['id'],'d')
-        self.assertIn('approvalCode',self.req('/api/switch',{},headers=old)[1])
-        self.assertEqual(self.req('/api/docs?thread='+str(uuid.uuid4()),headers=old)[0],403)
+        target,unknown=str(uuid.uuid4()),str(uuid.uuid4())
+        with patch('server.desktop_thread',return_value=target):
+            result=self.req('/api/switch',{'threadId':unknown},headers=old)[1]
+            self.assertEqual(result.get('threadId'),target)
+        self.assertEqual(self.req('/api/docs?thread='+unknown,headers=old)[0],403)
+        self.assertEqual(self.req('/api/docs?thread='+self.home,headers=old)[1][0]['id'],'d')

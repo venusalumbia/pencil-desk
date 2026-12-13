@@ -5,7 +5,6 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
-import secrets
 import sqlite3
 import threading
 import time
@@ -165,7 +164,6 @@ class Workspace:
 class Device:
     token: str
     home: str
-    approved: bool
 
 
 class Workspaces:
@@ -179,17 +177,17 @@ class Workspaces:
         self.lock = threading.Lock()
         self.live = WeakValueDictionary()
         self.recent = deque(maxlen=3)
-        self.pending = {}
         default = self.get(home)
         self.devices = root/'devices.sqlite3'
         with database(self.devices) as c:
             c.executescript("""
                 CREATE TABLE IF NOT EXISTS devices(
-                    token TEXT PRIMARY KEY, expires REAL, home TEXT, approved INTEGER DEFAULT 0);
+                    token TEXT PRIMARY KEY, expires REAL, home TEXT);
                 CREATE TABLE IF NOT EXISTS grants(
                     token TEXT, thread TEXT, PRIMARY KEY(token,thread));
             """)
-            # A legacy session retains only the access it already had.
+            # Reuse active pairings without extending their lifetime. Existing
+            # databases may retain an unused approval column from the old UI.
             with default.db() as old:
                 c.executemany('INSERT OR IGNORE INTO devices(token,expires,home) VALUES (?,?,?)',
                               [(r['token'],r['expires'],home) for r in old.execute(
@@ -218,45 +216,24 @@ class Workspaces:
 
     def device(self, token):
         with database(self.devices) as c:
-            row = c.execute('SELECT home,approved FROM devices WHERE token=? AND expires>?',
+            row = c.execute('SELECT home FROM devices WHERE token=? AND expires>?',
                             (token,time.time())).fetchone()
         if row:
-            return Device(token,row['home'],bool(row['approved']))
+            return Device(token,row['home'])
 
-    def challenge(self, device):
-        with self.lock:
-            now = time.monotonic()
-            self.pending = {k:v for k,v in self.pending.items() if v[1]>now}
-            for code,(token,_) in self.pending.items():
-                if token == device.token:
-                    return code
-            while True:
-                code = f'{secrets.randbelow(1000000):06d}'
-                if code not in self.pending:
-                    self.pending[code] = (device.token,now+300)
-                    return code
-
-    def approve(self, code):
-        with self.lock:
-            token,expires = self.pending.pop(code,(None,0))
-        if not token or time.monotonic()>=expires:
-            return False
+    def has_switched(self, device):
         with database(self.devices) as c:
-            return bool(c.execute('UPDATE devices SET approved=1 WHERE token=? AND expires>?',
-                                  (token,time.time())).rowcount)
+            return bool(c.execute('SELECT 1 FROM grants WHERE token=? LIMIT 1',
+                                  (device.token,)).fetchone())
 
     def allowed(self, device, tid):
         if tid == device.home:
             return True
-        if not device.approved:
-            return False
         with database(self.devices) as c:
             return bool(c.execute('SELECT 1 FROM grants WHERE token=? AND thread=?',
                                   (device.token,tid)).fetchone())
 
     def switch(self, device, current, cached=None):
-        if not device.approved:
-            return {'approvalCode':self.challenge(device)}
         # The browser can name a previously visited thread, never grant a new one.
         target = current()
         desk = self.get(target)
