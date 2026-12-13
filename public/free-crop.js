@@ -5,7 +5,9 @@ function intersects(a,b) {
   return a.left<b.right && a.right>b.left && a.top<b.bottom && a.bottom>b.top
 }
 
-function drawText(ctx,body,area,connector) {
+function drawText(ctx,body,area,connector,row) {
+  // Suppress neighbouring rows of print, never clip the actual handwriting.
+  const offRow=y=>row && (y<row.top || y>row.bottom)
   const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT)
   const range=document.createRange()
   while (walker.nextNode()) {
@@ -32,7 +34,7 @@ function drawText(ctx,body,area,connector) {
         }
       }
       const y=(rect.top+rect.bottom)/2
-      if (y<area.top+5 || y>area.bottom-5) return
+      if (offRow(y) || y<area.top+5 || y>area.bottom-5) return
       if (connector && Math.abs(connector.at(-1).y-connector[0].y)>95 &&
           Math.min(Math.abs(y-connector[0].y),Math.abs(y-connector.at(-1).y))>36) return
       const str=node.data.slice(start,end)
@@ -42,7 +44,7 @@ function drawText(ctx,body,area,connector) {
   }
   for (const marker of body.querySelectorAll('.pd-marker')) {
     const r=marker.getBoundingClientRect()
-    if (!intersects(r,area)) continue
+    if (!intersects(r,area) || offRow((r.top+r.bottom)/2)) continue
     const css=getComputedStyle(marker)
     ctx.font=css.fontSize+' '+css.fontFamily
     ctx.fillStyle=css.color
@@ -51,9 +53,9 @@ function drawText(ctx,body,area,connector) {
 }
 
 export function renderRegion(items,group) {
-  const {box,strokes,connector}=group
+  const {box,strokes,connector,row}=group
   const margin=box.width>250 ? 56 : 80
-  const left=Math.floor(box.left-margin), top=Math.floor(box.top-16)
+  const left=Math.floor(box.left-margin), top=Math.floor(Math.min(box.top-16,row ? row.top-4 : Infinity))
   const right=Math.ceil(box.right+margin), bottom=Math.ceil(box.bottom+16)
   const area={left,top,right,bottom}
   const width=right-left,height=bottom-top
@@ -76,7 +78,7 @@ export function renderRegion(items,group) {
       ctx.drawImage(img,r.left,r.top,r.width,r.height)
     }
     ctx.globalAlpha=.68
-    drawText(ctx,body,area,connector)
+    drawText(ctx,body,area,connector,row)
     ctx.globalAlpha=1
   }
   let isolated

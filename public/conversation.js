@@ -1468,7 +1468,7 @@ export function createConversation(
         const {targets,intent}=group
         const target=targets[0]
         let image
-        return {target,targets,intent,capture:()=>image ||= renderRegion(items,group)}
+        return {target,targets,intent,focused:!!group.row,capture:()=>image ||= renderRegion(items,group)}
       })
     },
     highlight(id) {

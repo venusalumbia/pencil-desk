@@ -27,8 +27,8 @@ export function reviewFree(parent,groups,refresh) {
     parent.append(el)
     async function update() {
       group.intent=menu.value
-      title.textContent=group.intent==='image' ? '手写 / 涂画' : excerpt(group.target.quote)
-      if (group.intent!=='image' && group.target.location) {
+      title.textContent=group.intent==='image' && !group.focused ? '手写 / 涂画' : excerpt(group.target.quote)
+      if ((group.intent!=='image' || group.focused) && group.target.location) {
         const label=document.createElement('small')
         label.textContent=group.target.location
         title.append(label)
@@ -60,6 +60,7 @@ export function reviewFree(parent,groups,refresh) {
 
 export async function freePayload(n) {
   const captions=[], targets=[], images=[]
+  const size=Math.max(1,Math.ceil(n.groups.filter(g=>g.intent==='image').length/12))
   for (const group of n.groups) {
     if (!group.ready) throw new Error('请等待自由标画预览完成')
     const {intent,target}=group
@@ -72,6 +73,10 @@ export async function freePayload(n) {
     }
     if (intent==='image') {
       images.push(group.image)
+      if (group.focused && target.location) {
+        const position=size===1 ? '' : '内第'+((images.length-1)%size+1)+'处'
+        captions.push('图'+Math.ceil(images.length/size)+position+' · '+target.location)
+      }
     } else {
       captions.push((intent==='accept'?'✓ 采纳':'× 不采纳')+(target.location||'')+'「'+quote+'」')
     }
@@ -80,7 +85,6 @@ export async function freePayload(n) {
   let attachments=images
   if (images.length>12) {
     attachments=[]
-    const size=Math.ceil(images.length/12)
     for (let i=0;i<images.length;i+=size) {
       const result=await combinePictures(images.slice(i,i+size))
       if (!result.image || result.imageUnavailable) throw new Error('标画拼图失败，请返回重试')

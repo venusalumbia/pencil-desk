@@ -1459,3 +1459,64 @@ test('free tools: second tap opens settings, partial erasure persists and affect
     server.close()
   }
 })
+
+test('free ink: a curved margin arrow and a detached underline refer to the same line', async ()=>{
+  const engines=await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine=process.env.TEST_BROWSER || 'chromium'
+  const {server}=fixture()
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+  const browser=await engines[engine].launch({executablePath:engine==='chromium'?process.env.CHROME_BIN:undefined})
+  try {
+    const page=await browser.newPage({viewport:{width:1100,height:774}})
+    await page.goto('http://127.0.0.1:'+server.address().port)
+    const results=await page.evaluate(async()=>{
+      const {createConversation}=await import('/conversation.js')
+      const {recordStroke}=await import('/free-layer.js')
+      const {reviewFree,freePayload}=await import('/free-review.js')
+      const host=document.createElement('div')
+      host.style.cssText='position:fixed;inset:0;background:white'
+      document.body.append(host)
+      const view=createConversation(host)
+      const text='上文不应被选中。\n\n- **第一项**：请保留这项建议。\n- **第二项**：另一个独立建议。'
+      const sourceVersion='a'.repeat(64)
+      view.setMessages([{id:'m',text,sourceVersion,role:'assistant'}])
+      const body=host.querySelector('.pd-message-body')
+      const items=new Map([['m',{body,sourceVersion}]])
+      const [first,second]=[...body.querySelectorAll('li')].map(el=>el.getBoundingClientRect())
+      const stroke=points=>recordStroke(items,points.map(([x,y])=>({x:first.left+x,y:first.top+y})),{color:'#282c31',penSize:3})
+      const line=stroke([[25,24],[39,34],[63,27],[97,37],[139,25]])
+      const arrow=stroke([[108,5],[124,-3],[188,-9],[234,-6],[278,4],[303,14]])
+      const closeArrow=stroke([[108,19],[124,0],[188,-9],[234,-6],[278,4],[303,14]])
+      const head=stroke([[289,0],[316,15],[277,27]])
+      const writing=stroke([[341,9],[350,3],[345,26],[354,10],[357,27]])
+      const next=stroke([[20,25],[52,35],[89,24],[128,25]].map(([x,y])=>[x,y+second.top-first.top]))
+      const show=async strokes=>{
+        const groups=view.inspectFree(strokes)
+        reviewFree(document.createElement('div'),groups,()=>{})
+        await Promise.resolve()
+        const n=await freePayload({id:'draft',index:1,groups})
+        return {count:n.images.length,caption:n.text,
+          refs:n.targets.map(t=>t.sourceRef?.ranges.map(([a,b])=>text.slice(a,b)).join(''))}
+      }
+      return [await show([line,arrow,head,writing]),await show([writing,head,arrow,line,next]),
+        await show([line,writing,arrow]),await show([line,next]),await show([{...line,version:'b'.repeat(64)}]),
+        await show([line,closeArrow,head,writing]),await show([line,{...arrow,version:'b'.repeat(64)},head,writing])]
+    })
+    const [linked,adjacent,noHead,standalone,stale,attached,changed]=results
+    const first='第一项：请保留这项建议。',second='第二项：另一个独立建议。'
+    assert.equal(linked.count,1)
+    assert.deepEqual(linked.refs,[first])
+    assert.match(linked.caption,/图1.*第3行/)
+    assert.doesNotMatch(linked.caption,/请保留这项建议/)
+    assert.equal(adjacent.count,2)
+    assert.deepEqual(adjacent.refs.sort(),[first,second].sort())
+    assert.ok(noHead.count>1)
+    assert.deepEqual(standalone.refs,[first,second])
+    assert.deepEqual(stale.refs,[undefined])
+    assert.deepEqual(attached,linked)
+    assert.ok(changed.count>1)
+  } finally {
+    await browser.close()
+    server.close()
+  }
+})

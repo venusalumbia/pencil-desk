@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupInk, touchesInk } from '../public/free-ink.js'
+import { groupInk, touchesInk, horizontalLeader, underlinePoint } from '../public/free-ink.js'
 const stroke = (...points) => ({points:points.map(([x,y])=>({x,y}))})
 const check = stroke([1,10],[4,16],[10,20],[34,0])
 const cross = [stroke([0,0],[21,21]),stroke([20,0],[0,20])]
@@ -56,4 +56,22 @@ test('partially erased marks are reviewed as pictures instead of untouched short
   const cut={cuts:[{size:12,points:[{x:0,y:0}]}]}
   assert.deepEqual(kinds([{...check,stroke:cut}]),['image'])
   assert.deepEqual(kinds([{...cross[0],stroke:cut},cross[1]]),['image'])
+})
+
+test('sideways leaders need a matching intact head and support either pen direction',()=>{
+  for (const direction of [-1,1]) {
+    const line={...stroke([0,0],[direction*80,-12],[direction*160,5]),stroke:{messageId:'m'}}
+    const head={...stroke([direction*145,-10],[direction*164,4],[direction*143,14]),stroke:{messageId:'m'}}
+    const wave={...stroke([0,22],[direction*25,33],[direction*80,23]),stroke:{messageId:'m'}}
+    assert.equal(underlinePoint(wave).y,22.5)
+    assert.equal(horizontalLeader([line,head]).tail.x,0)
+    line.points.reverse()
+    assert.equal(horizontalLeader([head,line]).tail.x,0)
+    assert.equal(horizontalLeader([line,wave]),undefined)
+    head.stroke.messageId='other'
+    assert.equal(horizontalLeader([line,head]),undefined)
+    head.stroke=wave.stroke={messageId:'m',cuts:[{size:3}]}
+    assert.equal(horizontalLeader([head,line]),undefined)
+    assert.equal(underlinePoint(wave),undefined)
+  }
 })

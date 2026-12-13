@@ -121,3 +121,46 @@ export function groupInk(strokes) {
   }
   return result
 }
+
+// A wavy underline may dip into the next line. Its endpoints are more
+// stable than the bounding-box centre. Ignore loops and short handwriting.
+export function underlinePoint(line) {
+  if (line.stroke.cuts?.length) return
+  const pts=line.points, a=pts[0], b=pts.at(-1)
+  const width=Math.abs(b.x-a.x)
+  if (width<36 || Math.abs(a.y-b.y)>Math.min(14,width*.25)) return
+  const box=boxOf(pts)
+  if (box.height>Math.min(25,width*.3) || width<box.width*.88) return
+  let travel=0
+  for (let i=1;i<pts.length;i++) travel+=dist(pts[i-1],pts[i])
+  if (travel>width*1.55) return
+  return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,left:box.left,right:box.right}
+}
+
+// Recognise a sideways leader by the shape and orientation of its head.
+// The V may be a separate stroke and needn't touch the shaft exactly.
+export function horizontalLeader(lines) {
+  if (lines.length<2) return
+  for (const line of lines) {
+    const pts=line.points, a=pts[0], b=pts.at(-1)
+    const width=Math.abs(a.x-b.x)
+    if (line.stroke.cuts?.length || width<72 || Math.abs(a.y-b.y)>width*.35) continue
+    const box=boxOf(pts)
+    if (width<box.width*.9 || box.height>width*.4) continue
+    for (const end of [a,b]) {
+      const tail=end===a?b:a
+      const dir=Math.sign(end.x-tail.x)
+      for (const head of lines) {
+        if (head===line || head.stroke.messageId!==line.stroke.messageId ||
+            head.stroke.cuts?.length || head.points.length<3) continue
+        const start=head.points[0], finish=head.points.at(-1)
+        if (dist(start,end)>52 || dist(finish,end)>52) continue
+        const tip=head.points.reduce((best,p)=>dir*(p.x-best.x)>0?p:best)
+        if (dist(tip,end)>18 || (start.y-tip.y)*(finish.y-tip.y)>=0) continue
+        if (Math.min(dir*(tip.x-start.x),dir*(tip.x-finish.x))<6 ||
+            Math.abs(start.y-finish.y)<10) continue
+        return {tail,tip,line}
+      }
+    }
+  }
+}

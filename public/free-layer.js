@@ -1,5 +1,5 @@
 import { cutStroke, thickness } from './free-paint.js'
-import { boxOf, groupInk, touchesInk } from './free-ink.js'
+import { boxOf, groupInk, touchesInk, underlinePoint, horizontalLeader } from './free-ink.js'
 import { locateSource } from './source-map.js'
 
 const blockSelector='li,p,h1,h2,h3,h4,h5,h6,td,th,pre,img'
@@ -154,13 +154,22 @@ export function inspectInk(items,strokes) {
   const projected=projectStrokes(items,strokes)
   if (projected.includes(null)) throw new Error('部分原消息暂未加载，请等对话同步后再发送')
   const cache=new Map()
-  function nearby(p,group) {
-    const {item,id}=nearestMessage(items,p)
+  function nearby(p,group,underlined) {
+    const {item,id}=underlined ? {item:items.get(underlined),id:underlined} : nearestMessage(items,p)
     const body=item.body
     if (!cache.has(body)) cache.set(body,runs(body))
     const candidates=[]
     for (const run of cache.get(body)) {
       const r=run.rect, dx=gap(p.x,r.left,r.right)
+      if (underlined) {
+        // Require text above the endpoints and overlapping the actual
+        // horizontal interval. A closer line below must never win.
+        const drop=p.y-r.bottom
+        if (drop < -r.height*.32 || drop > r.height*.86 ||
+            r.right<=p.left || r.left>=p.right) continue
+        candidates.push({run,cost:Math.abs(drop-2)+dx*.22})
+        continue
+      }
       const dy=Math.abs(p.y-(r.top+r.bottom)/2)
       if (dy>Math.max(16,r.height*.83) || dx>64) continue
       candidates.push({run,cost:dy+dx*.22})
@@ -185,7 +194,14 @@ export function inspectInk(items,strokes) {
       location='第'+index+'条第'+line+'行'
       if (/^\d/.test(target.locator?.label||'')) location+=' · 第'+target.locator.label.replace(/[.)]$/,'')+'项'
     }
-    return {messageId:id,location,...target}
+    const row=underlined && target?.sourceRef ? first.run.rect : undefined
+    return {target:{messageId:id,location,...target},row}
+  }
+  function lineAnchor(stroke,group) {
+    const underline=underlinePoint(stroke)
+    if (!underline) return
+    const {target,row}=nearby(underline,group,stroke.stroke.messageId)
+    return {target,row,underline}
   }
   const groups=groupInk(projected)
   for (const group of groups) {
@@ -210,7 +226,10 @@ export function inspectInk(items,strokes) {
       })
     })
     const anchors=connector ? [connector[0],connector.at(-1)] : [p]
-    group.targets=anchors.map(anchor=>nearby(anchor,group))
+    if (group.strokes.length===1 && group.intent==='image') {
+      group.anchor=lineAnchor(group.strokes[0],group)
+    }
+    group.targets=group.anchor ? [group.anchor.target] : anchors.map(anchor=>nearby(anchor,group).target)
     if (!group.targets[0].sourceRef) group.intent='image'
     group.connector=connector
   }
@@ -232,7 +251,43 @@ export function inspectInk(items,strokes) {
       result.splice(result.indexOf(other),1)
     }
     if (matches.length) group.box=boxOf(group.strokes.flatMap(s=>s.points))
+    if (group.strokes.length===1) group.row=group.anchor?.row
     result.push(group)
   }
-  return result
+  // Check arrow tails after grouping the adjacent handwritten words, so
+  // the larger combined bounding box can't shift the handwriting baseline.
+  const lines=result.filter(g=>g.strokes.length===1 && g.anchor?.row)
+    .map(group=>({...group.anchor,group}))
+  const used=new Set()
+  for (const group of result) {
+    if (group.intent!=='image' || group.connector || group.box.width<72) continue
+    const leader=horizontalLeader(group.strokes)
+    if (!leader) continue
+    const {tail,line}=leader
+    const id=line.stroke.messageId
+    if (group.strokes.some(({stroke})=>stroke.messageId!==id ||
+        (stroke.version && stroke.version!==items.get(id).sourceVersion))) continue
+    // A lower arrow tail may already touch the underline. Use the same
+    // source checks whether or not they were initially grouped together.
+    const candidates=lines.filter(other=>!used.has(other.group) && other.target.messageId===id)
+    for (const stroke of group.strokes) {
+      if (stroke===line) continue
+      const anchor=lineAnchor(stroke,group)
+      if (anchor?.row) candidates.push({...anchor,group})
+    }
+    const matches=candidates.filter(({row,underline})=>
+      gap(tail.x,underline.left,underline.right)<=14 &&
+      tail.y>=row.top-row.height*.6 && tail.y<=row.bottom+3 &&
+      underline.y-tail.y>=0 && underline.y-tail.y<=row.height*2)
+    if (matches.length!==1) continue
+    const {target,row,group:other}=matches[0]
+    if (other!==group) {
+      group.strokes.push(...other.strokes)
+      group.box=boxOf(group.strokes.flatMap(s=>s.points))
+      used.add(other)
+    }
+    group.targets=[target]
+    group.row=row
+  }
+  return result.filter(group=>!used.has(group))
 }
