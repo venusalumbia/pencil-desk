@@ -17,12 +17,17 @@ class TestBridge:
     def __init__(self):
         self.calls=0
         self.batches=[]
+        self.submissions=[]
+
+    def watch(self, changed, stop):
+        stop.wait(30)
 
     def history(self):
         return {'title':'联调','messages':[{'id':'m','role':'assistant','text':'一段原文'}]}
 
     def submit(self,id_,notes,question,*,round=None,summary=''):
         self.calls+=1
+        self.submissions.append(notes[0]["text"])
         if not question:
             self.batches.append((id_, round, summary))
             if notes[0].get('text') == 'rejected':
@@ -32,14 +37,14 @@ class TestBridge:
 class TestService(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
-        server.DB=Path(self.tmp.name)/'test.db'
-        server.adapter=TestBridge()
-        server.thread_id=str(uuid.uuid4())
-        server.bootstrap()
+        self.factory=lambda tid,folder:TestBridge()
+        self.home=str(uuid.uuid4())
+        server.desks=server.Workspaces(self.home,Path(self.tmp.name),self.factory)
+        self.desk=server.desks.get(self.home)
+        self.adapter=self.desk.adapter
         self.http=ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
         self.host='127.0.0.1:'+str(self.http.server_port)
         server.hosts={self.host}
-        server.SNAPSHOT=None
         self.t=threading.Thread(target=self.http.serve_forever,daemon=True)
         self.t.start()
         server.PAIR[server.digest('temporary-pair')]=time.time()+10
@@ -99,7 +104,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(job['result']['answer'],'为何？')
         self.assertNotIn('round',job)
         self.assertNotIn('summary',job)
-        self.assertEqual(server.adapter.calls,1)
+        self.assertEqual(self.adapter.calls,1)
         data['id']=str(uuid.uuid4())
         self.assertEqual(self.req('/api/jobs',data)[0],409)
 
@@ -120,7 +125,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(self.req('/api/jobs',legacy)[0],202)
         jobs = self.wait_for_jobs(3)
         self.assertEqual([(j['round'],j['summary']) for j in jobs],[(3,''),(2,'总目标'),(1,'总目标')])
-        self.assertEqual(sorted((r,s) for _,r,s in server.adapter.batches),[(1,'总目标'),(2,'总目标'),(3,'')])
+        self.assertEqual(sorted((r,s) for _,r,s in self.adapter.batches),[(1,'总目标'),(2,'总目标'),(3,'')])
 
     def test_failed_batch_can_be_retried_with_same_round_and_notes(self):
         data={'id':str(uuid.uuid4()),'kind':'batch','round':1,'summary':'原来',
@@ -135,8 +140,8 @@ class TestService(unittest.TestCase):
 
     def test_bootstrap_backfills_only_historical_batch_receipts_in_order(self):
         old_db = Path(self.tmp.name)/'before-update.db'
-        with patch.object(server,'DB',old_db):
-            with server.db() as conn:
+        with patch.object(self.desk,'path',old_db):
+            with self.desk.db() as conn:
                 conn.execute('CREATE TABLE jobs(id TEXT PRIMARY KEY, kind TEXT, status TEXT, '
                              'payload TEXT, refs TEXT, result TEXT, created REAL)')
                 conn.executemany('INSERT INTO jobs VALUES (?,?,?,?,?,?,?)', [
@@ -146,9 +151,9 @@ class TestService(unittest.TestCase):
                     ('old-b','batch','done','[]','[]','{"status":"queued"}',4),
                     ('old-uncertain','batch','uncertain','[]','[]','{"error":"unknown"}',5),
                 ])
-            server.bootstrap()
-            server.bootstrap()
-            with server.db() as conn:
+            self.desk.bootstrap()
+            self.desk.bootstrap()
+            with self.desk.db() as conn:
                 jobs = {r['id']:server.job_dict(r) for r in conn.execute('SELECT * FROM jobs')}
         self.assertEqual((jobs['old-a']['round'],jobs['old-b']['round']),(1,2))
         self.assertIsNone(jobs['old-failed']['round'])
@@ -180,8 +185,8 @@ class TestService(unittest.TestCase):
             self.assertEqual(stream.readline(),b'data: ready\n')
             stream.readline()
             msg={'id':'new','role':'assistant','text':'最新消息'}
-            server.adapter.history=lambda: dict(base,messages=base['messages']+[msg])
-            server.notify('history')
+            self.adapter.history=lambda: dict(base,messages=base['messages']+[msg])
+            self.desk.notify('history')
             self.assertEqual(stream.readline(),b'data: history\n')
             stream.readline()
             headers={'If-None-Match':h['ETag'],'X-Desk-Delta':'1'}
@@ -191,3 +196,108 @@ class TestService(unittest.TestCase):
             self.assertEqual(self.req('/api/history',headers={'If-None-Match':h['ETag']})[1]['messages'],base['messages']+[msg])
             self.req('/api/docs',{'id':'test','value':{},'version':0})
             self.assertEqual(stream.readline(),b'data: docs\n')
+
+
+class SwitchingTest(unittest.TestCase):
+    # Use the real HTTP handlers, with a fresh device cookie and separate adapters.
+    setUp=TestService.setUp
+    tearDown=TestService.tearDown
+    req=TestService.req
+
+    def authorize(self):
+        code,info,_=self.req('/api/switch',{})
+        self.assertEqual(code,200,info)
+        self.assertRegex(info['approvalCode'],r'^\d{6}$')
+        body={'code':info['approvalCode']}
+        self.assertEqual(self.req('/api/approve-switch',body,{'Origin':'http://example.org'})[0],403)
+        self.assertEqual(self.req('/api/approve-switch',body)[0],200)
+        self.assertEqual(self.req('/api/approve-switch',body)[0],403)
+
+    def test_device_grants_do_not_reveal_other_conversations(self):
+        self.authorize()
+        b=str(uuid.uuid4())
+        self.assertEqual(self.req('/api/history?thread='+b)[0],403)
+        self.assertEqual(self.req('/api/switch',{},headers={'Cookie':''})[0],401)
+        with patch('server.desktop_thread',return_value=b):
+            status,info,_=self.req('/api/switch',{})
+            self.assertEqual(status,200)
+            self.assertEqual(info['threadId'],b)
+            self.assertTrue(info['history']['messages'])
+        self.assertEqual(self.req('/api/session?thread='+b)[1]['threadId'],b)
+        server.PAIR[server.digest('second')]=time.time()+30
+        second=self.req('/api/pair',{'code':'second'})[2]['Set-Cookie'].split(';')[0]
+        for route in ('history','docs','events','jobs'):
+            self.assertEqual(self.req('/api/'+route+'?thread='+b,headers={'Cookie':second})[0],403)
+        self.assertIn('approvalCode',self.req('/api/switch',{},headers={'Cookie':second})[1])
+        self.assertNotIn('approvalCode',self.req('/api/session')[1])
+
+    def test_empty_missing_or_moving_route_leaves_old_thread_alone(self):
+        self.authorize()
+        b=str(uuid.uuid4())
+        old=self.req('/api/session')[1]['threadId']
+        for signal in [ValueError('没有可读对话'),[b,old]]:
+            with patch('server.desktop_thread',side_effect=signal):
+                self.assertGreaterEqual(self.req('/api/switch',{})[0],400)
+            self.assertEqual(self.req('/api/history?thread='+b)[0],403)
+        with patch('server.desktop_thread',return_value=b),patch.object(TestBridge,'history',return_value={'messages':[]}):
+            self.assertGreaterEqual(self.req('/api/switch',{})[0],400)
+        self.assertEqual(self.req('/api/history?thread='+b)[0],403)
+        self.assertEqual(self.req('/api/session')[1]['threadId'],old)
+
+    def test_delayed_question_and_send_stay_with_page_when_desktop_changes(self):
+        a=self.req('/api/session')[1]['threadId']
+        b=str(uuid.uuid4())
+        self.authorize()
+        self.assertEqual(self.req('/api/jobs',{'kind':'batch'})[0],409)
+        def save(t):
+            return self.req('/api/docs?thread='+t,dict(threadId=t,id='same',value={'text':t},version=0))
+        def job(t,kind):
+            return dict(threadId=t,id=str(uuid.uuid4()),kind=kind,notes=[{'id':kind,'text':t}])
+        self.assertEqual(save(a)[0],200)
+        started=threading.Event()
+        finish=threading.Event()
+        self.addCleanup(finish.set)
+        adapter=server.desks.get(a).adapter
+        original=adapter.submit
+        def slow(*args,**kwargs):
+            if args[2]:
+                started.set()
+                finish.wait(5)
+            return original(*args,**kwargs)
+        adapter.submit=slow
+        with patch('server.desktop_thread',return_value=b):
+            self.assertEqual(self.req('/api/jobs?thread='+a,job(a,'question'))[0],202)
+            self.assertTrue(started.wait(2))
+            self.assertEqual(self.req('/api/switch?thread='+a,{'threadId':a})[1]['threadId'],b)
+            self.assertEqual(self.req('/api/docs?thread='+b)[1],[])
+            self.assertEqual(save(b)[0],200)
+            self.assertEqual(self.req('/api/jobs?thread='+b,job(a,'batch'))[0],409)
+            for t in [a,b]:
+                self.assertEqual(self.req('/api/docs?thread='+t)[1][0]['value']['text'],t)
+                status,receipt,_=self.req('/api/jobs?thread='+t,job(t,'batch'))
+                self.assertEqual((status,receipt['round']),(202,1))
+        finish.set()
+        for t,expected in [(b,1),(a,2)]:
+            for _ in range(80):
+                jobs=self.req('/api/jobs?thread='+t)[1]
+                if all(j['status']=='done' for j in jobs): break
+                time.sleep(.02)
+            self.assertEqual(len(jobs),expected)
+            self.assertEqual(server.desks.get(t).adapter.submissions,[t]*expected)
+        self.assertEqual(next(j['result']['answer'] for j in jobs if j['kind']=='question'),a)
+        with patch('server.desktop_thread',return_value=a):
+            self.assertEqual(self.req('/api/switch?thread='+b,{'threadId':b})[1]['threadId'],a)
+        server.desks=server.Workspaces(a,Path(self.tmp.name),self.factory)
+        self.assertEqual(self.req('/api/session?thread='+b)[1]['threadId'],b)
+        self.assertEqual(self.req('/api/docs?thread='+b)[1][0]['value']['text'],b)
+
+
+    def test_device_upgrade_does_not_grant_another_workspace(self):
+        with self.desk.db() as c:
+            c.execute('INSERT INTO sessions VALUES (?,?)',(server.digest('legacy'),time.time()+60))
+            c.execute("INSERT INTO docs VALUES ('d',5,'{}')")
+        server.desks=server.Workspaces(self.home,Path(self.tmp.name),self.factory)
+        old={'Cookie':'desk_session=legacy'}
+        self.assertEqual(self.req('/api/docs',headers=old)[1][0]['id'],'d')
+        self.assertIn('approvalCode',self.req('/api/switch',{},headers=old)[1])
+        self.assertEqual(self.req('/api/docs?thread='+str(uuid.uuid4()),headers=old)[0],403)

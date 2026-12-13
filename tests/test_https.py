@@ -23,9 +23,8 @@ class HttpsTest(unittest.TestCase):
                             '-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
             config = root/'https.json'
             config.write_text(json.dumps({'host':'localhost','cert':str(cert),'key':str(key)}))
-            with patch.multiple(server, create=True, DB=root/'desk.db', hosts=set(),
+            with patch.multiple(server, create=True, desks=server.Workspaces('00000000-0000-4000-8000-000000000001',root), hosts=set(),
                                 args=SimpleNamespace(bind='127.0.0.1'), port=0):
-                server.bootstrap()
                 with server.https_listener(config, '127.0.0.1', 0) as tls:
                     address = 'localhost:' + str(tls.server_port)
                     with patch.object(server,'secure_address',address), patch.object(server,'qr_svg',lambda url:url):
