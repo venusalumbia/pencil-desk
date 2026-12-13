@@ -519,7 +519,7 @@ dialog footer {
   min-height: 88px;
   font-size: 16px;
 }
-.fieldlabel + textarea:focus {
+#comment:focus {
   outline: 2px solid #acc4a8;
 }
 .full #comment {
@@ -826,4 +826,62 @@ dialog footer {
   #summary-editor {
     top: 114px;
   }
+}
+
+.voice-row, .voice-tools, .voice-mic {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.voice-row {
+  justify-content: space-between;
+  margin: -4px 0 5px;
+}
+.voice-row .fieldlabel { margin: 0; }
+.voice-mic, .voice-lang {
+  min-height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font: 550 14px/1.2 -apple-system, 'PingFang SC', sans-serif;
+  color: var(--green);
+  padding: 5px 9px;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+.voice-mic {
+  background: var(--pale);
+  border-color: transparent;
+}
+.voice-mic svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.voice-mic[aria-pressed=true] { background: #903f32; color: white; }
+.voice-status:not(:empty) {
+  padding: 7px 0 2px;
+  font-size: 13px;
+  color: var(--green);
+  max-height: 4.9em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+#summary-editor header { flex-wrap: wrap; gap: 4px; }
+#summary-editor .voice-tools { margin-left: auto; }
+
+#jump-latest {
+  position: absolute;
+  z-index: 3;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 24px;
+  background: var(--green);
+  color: white;
+  padding: 9px 16px;
+  box-shadow: 0 3px 14px #182d2424;
 }

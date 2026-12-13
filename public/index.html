@@ -66,6 +66,7 @@
             <span>用笔圈住内容，再向外引线，或用手指轻点落点直接键入。</span>
           </div>
           <div id="reader" class="reader" tabindex="-1"></div>
+          <button type="button" class="btn" id="jump-latest" hidden>↓ 查看新消息</button>
           <div id="sketch" hidden>
             <div class="sketch-head">
               <div>
@@ -109,7 +110,10 @@
           ><button id="fold" class="iconbtn" aria-label="收起批注">×</button>
         </header>
         <div class="editor-compose">
-          <label class="fieldlabel" for="comment">批注内容</label>
+          <div class="voice-row">
+            <label class="fieldlabel" for="comment">批注内容</label>
+            <div class="voice-tools" id="comment-voice"></div>
+          </div>
           <textarea id="comment" placeholder="写下意见，或在下面手写、画图…" rows="3"></textarea>
           <button type="button" id="start-typing" aria-controls="comment" hidden>轻点键入意见，或在下方手写、画图…</button>
         </div>
@@ -149,6 +153,7 @@
         <header>
           <strong id="summary-title">本轮总说明</strong>
           <div class="spacer"></div>
+          <div class="voice-tools" id="summary-voice"></div>
           <button id="close-summary" class="iconbtn" aria-label="收起总说明">×</button>
         </header>
         <div class="editor-body">

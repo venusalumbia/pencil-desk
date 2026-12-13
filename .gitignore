@@ -13,3 +13,8 @@ launcher.json
 launcher.lock
 launcher.new
 vendor/*.dist-info/
+https.json
+*.pem
+*.key
+*.p12
+*.pfx

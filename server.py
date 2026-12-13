@@ -11,6 +11,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
@@ -26,6 +27,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'vendor'))
 from qrcodegen import QrCode
 from bridge import Bridge
+from read_note import valid_ref
 
 MAX_BODY = 40 * 1024 * 1024
 PUBLIC = (ROOT / 'public').resolve()
@@ -35,6 +37,51 @@ HISTORY_LOCK = threading.Lock()
 SNAPSHOT = None
 STAMP = 0
 PAIR = {}
+secure_address = None
+
+
+# The stream carries invalidations only. History, drafts and job results still
+# go through the same authenticated, versioned endpoints after a reconnect.
+EVENTS = threading.Condition()
+VERSIONS = {'history':0, 'jobs':0, 'docs':0}
+DELTA = None
+
+
+def notify(topic):
+    with EVENTS:
+        VERSIONS[topic] += 1
+        EVENTS.notify_all()
+
+
+def history_response(tag, allow_delta):
+    global STAMP, SNAPSHOT, DELTA
+    with HISTORY_LOCK:
+        generation = VERSIONS['history']
+        if SNAPSHOT is None or SNAPSHOT[2] != generation or time.monotonic()-STAMP > 4:
+            data = adapter.history()
+            reconcile_receipts(data.get('messages', []))
+            payload = json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
+            current = '"' + hashlib.sha256(payload).hexdigest() + '"'
+            if not SNAPSHOT or SNAPSHOT[1] != current:
+                DELTA = None
+                if SNAPSHOT:
+                    previous = json.loads(SNAPSHOT[0])
+                    keep = 0
+                    for old, new in zip(previous['messages'],data['messages']):
+                        if old != new:
+                            break
+                        keep += 1
+                    if keep:
+                        patch = dict(data,base=SNAPSHOT[1],keep=keep,messages=data['messages'][keep:])
+                        DELTA = (SNAPSHOT[1],json.dumps(patch,ensure_ascii=False,separators=(',',':')).encode())
+            SNAPSHOT = (payload,current,generation)
+            STAMP = time.monotonic()
+        payload,current,_ = SNAPSHOT
+        if tag == current:
+            return 304,b'',current
+        if allow_delta and DELTA and tag == DELTA[0]:
+            payload = DELTA[1]
+        return 200,payload,current
 
 
 def digest(data):
@@ -109,6 +156,7 @@ def run_job(id_):
         if not c.execute("UPDATE jobs SET status='running' WHERE id=? AND status='pending'", (id_,)).rowcount:
             return
         row = c.execute('SELECT * FROM jobs WHERE id=?', (id_,)).fetchone()
+    notify('jobs')
     try:
         options = {'round':row['round'],'summary':row['summary']} if row['kind'] == 'batch' else {}
         result = adapter.submit(id_, json.loads(row['payload']), row['kind'] == 'question', **options)
@@ -123,6 +171,8 @@ def run_job(id_):
         # Explicitly rejected jobs can be resubmitted. Ambiguous delivery stays locked.
         if state == 'failed':
             c.execute('DELETE FROM deliveries WHERE job=?',(id_,))
+
+    notify('jobs')
 
 
 def job_dict(row):
@@ -155,6 +205,12 @@ def check_notes(data):
     for n in notes:
         if not isinstance(n,dict) or not valid_id(n.get('id')) or n['id'] in ids:
             raise ValueError('批注编号无效或重复')
+        if 'sourceRef' in n and not valid_ref(n['sourceRef']):
+            raise ValueError('原文索引格式无效')
+        loc = n.get('locator')
+        if loc is not None and (not isinstance(loc,dict) or loc.get('kind') not in ('item','section','text')
+                or any(not isinstance(loc.get(k,''),str) or len(loc.get(k,''))>120 for k in ('sample','heading','label'))):
+            raise ValueError('原文定位格式无效')
         ids.add(n['id'])
         if any(not isinstance(n.get(k,''),str) for k in ('quote','context','messageId','text')):
             raise ValueError('批注内容格式无效')
@@ -199,38 +255,74 @@ class Handler(BaseHTTPRequestHandler):
     def error(self,status,detail):
         return self.send(status,{'error':detail})
 
+    @property
+    def secure(self):
+        return isinstance(self.connection, ssl.SSLSocket)
+
+    @property
+    def cookie_name(self):
+        return '__Host-desk_session' if self.secure else 'desk_session'
+
     def auth(self):
         cookies=SimpleCookie()
         try: cookies.load(self.headers.get('Cookie',''))
         except Exception: return False
-        cookie=cookies.get('desk_session')
+        cookie=cookies.get(self.cookie_name)
         if not cookie: return False
         with db() as c:
             return bool(c.execute('SELECT 1 FROM sessions WHERE token=? AND expires>?',(digest(cookie.value), time.time())).fetchone())
 
     def host_ok(self):
-        return self.headers.get('Host','').lower() in hosts
+        host = self.headers.get('Host','').lower()
+        return host == secure_address if self.secure else host in hosts
 
     def pairing(self):
-        if self.client_address[0] != '127.0.0.1' or self.headers.get('Host','').split(':')[0] not in ('127.0.0.1','localhost'):
+        if self.secure or self.client_address[0] != '127.0.0.1' or self.headers.get('Host','').split(':')[0] not in ('127.0.0.1','localhost'):
             return self.error(403,'请在 Mac 本机打开配对页')
         key=secrets.token_urlsafe(24)
         with LOCK:
             for old,exp in list(PAIR.items()):
                 if exp<time.time(): PAIR.pop(old,None)
             PAIR[digest(key)]=time.time()+900
-        ip = local_ip() if args.bind != '127.0.0.1' else '127.0.0.1'
-        by_name = parse_qs(urlsplit(self.path).query).get('name') == ['1']
-        address = hostname if by_name and ip != '127.0.0.1' else ip
-        hosts.add(f'{address}:{port}'.lower())
-        addr=f'http://{address}:{port}/#pair={key}'
         tpl=(ROOT/'pairing.html').read_text()
-        qr = qr_svg(addr) if ip != '127.0.0.1' else '<p>当前没有可供 iPad 访问的局域网 IPv4 地址。连接 Wi-Fi 后刷新此页。</p>'
-        label = f'{address}:{port}' if ip != '127.0.0.1' else '仅限 Mac 本机'
+        if secure_address:
+            label = f'https://{secure_address}'
+            qr = qr_svg(f'{label}/#pair={key}')
+            tpl = tpl.replace('data-name-option', 'hidden').replace('刷新 IP 二维码', '刷新 HTTPS 二维码')
+        else:
+            ip = local_ip() if args.bind != '127.0.0.1' else '127.0.0.1'
+            by_name = parse_qs(urlsplit(self.path).query).get('name') == ['1']
+            address = hostname if by_name and ip != '127.0.0.1' else ip
+            hosts.add(f'{address}:{port}'.lower())
+            addr=f'http://{address}:{port}/#pair={key}'
+            qr = qr_svg(addr) if ip != '127.0.0.1' else '<p>当前没有可供 iPad 访问的局域网 IPv4 地址。连接 Wi-Fi 后刷新此页。</p>'
+            label = f'{address}:{port}' if ip != '127.0.0.1' else '仅限 Mac 本机'
         self.send(200,tpl.replace('<!--QR-->',qr).replace('PAIR_ADDRESS',html.escape(label)).replace('LOCAL_PAIR','http://127.0.0.1:'+str(port)+'/#pair='+key),'text/html; charset=utf-8')
 
+    def stream(self):
+        with EVENTS:
+            seen = VERSIONS.copy()
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream')
+        self.send_header('Cache-Control','no-store, no-transform')
+        self.send_header('X-Accel-Buffering','no')
+        self.end_headers()
+        try:
+            self.wfile.write(b'data: ready\n\n')
+            while True:
+                with EVENTS:
+                    EVENTS.wait_for(lambda: seen != VERSIONS, timeout=12)
+                    topics = [name for name in VERSIONS if VERSIONS[name] != seen[name]]
+                    seen = VERSIONS.copy()
+                if not self.auth():
+                    return
+                frame = ''.join(f'data: {name}\n\n' for name in topics) or ': heartbeat\n\n'
+                self.wfile.write(frame.encode())
+        except (OSError, sqlite3.Error):
+            return
+
     def do_GET(self):
-        global STAMP,SNAPSHOT
         try:
             if not self.host_ok(): return self.error(403,'主机地址无效')
             route=urlsplit(self.path)
@@ -240,18 +332,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/'):
                 if not self.auth(): return self.error(401,'请扫描 Mac 上的配对二维码')
                 if path=='/api/session': return self.send(200,{'threadId':thread_id})
+                if path=='/api/events': return self.stream()
                 if path=='/api/history':
-                    with HISTORY_LOCK:
-                        if SNAPSHOT is None or time.monotonic()-STAMP>4:
-                            data=adapter.history()
-                            reconcile_receipts(data.get('messages',[]))
-                            payload=json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
-                            tag=hashlib.sha256(payload).hexdigest()
-                            SNAPSHOT=(payload,tag)
-                            STAMP=time.monotonic()
-                        payload,tag=SNAPSHOT
-                    if self.headers.get('If-None-Match')=='"'+tag+'"': return self.send(304,b'')
-                    return self.send(200,payload,extra=[('ETag','"'+tag+'"')])
+                    status,payload,tag=history_response(self.headers.get('If-None-Match'),self.headers.get('X-Desk-Delta')=='1')
+                    return self.send(status,payload,extra=[('ETag',tag),('Vary','X-Desk-Delta')])
                 with db() as c:
                     if path=='/api/jobs':
                         rows=c.execute('SELECT id,kind,status,refs,result,created,round,summary FROM jobs ORDER BY created DESC')
@@ -274,7 +358,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if not self.host_ok() or self.headers.get('Origin') not in {None,'http://'+self.headers.get('Host','')}:
+            scheme = 'https://' if self.secure else 'http://'
+            if not self.host_ok() or self.headers.get('Origin') not in {None,scheme+self.headers.get('Host','')}:
                 return self.error(403,'请求来源无效')
             if self.headers.get_content_type()!='application/json':return self.error(415,'需要 JSON')
             length=int(self.headers.get('Content-Length','0'))
@@ -287,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
                 session=secrets.token_urlsafe(40)
                 with db() as c:
                     c.execute('INSERT INTO sessions VALUES (?,?)',(digest(session),time.time()+86400*90))
-                return self.send(200,{'ok':True},extra=[('Set-Cookie',f'desk_session={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000')])
+                return self.send(200,{'ok':True},extra=[('Set-Cookie',f'{self.cookie_name}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000' + ('; Secure' if self.secure else ''))])
             if not self.auth():return self.error(401,'请重新配对')
             if self.path=='/api/docs':
                 id_=data.get('id')
@@ -299,6 +384,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.error(409,'另一设备已更新此批注')
                     ver=c.execute('SELECT COALESCE(MAX(version),0)+1 FROM docs').fetchone()[0]
                     c.execute('INSERT OR REPLACE INTO docs VALUES (?,?,?)',(id_,ver,json.dumps(data.get('value'),ensure_ascii=False)))
+                notify('docs')
                 return self.send(200,{'version':ver})
             if self.path=='/api/jobs':
                 id_=str(UUID(data['id']))
@@ -343,6 +429,33 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc: self.error(500,str(exc)[:400])
 
 
+class HttpsServer(ThreadingHTTPServer):
+    # Perform the handshake on a worker so a stalled client cannot block accept().
+    def finish_request(self, request, client_address):
+        request.settimeout(15)
+        try:
+            with self.context.wrap_socket(request, server_side=True) as conn:
+                super().finish_request(conn, client_address)
+                # wrap_socket detached the original descriptor, so TCPServer's
+                # shutdown_request cannot send FIN for this connection.
+                conn.shutdown(socket.SHUT_WR)
+        except (ssl.SSLError, TimeoutError, ConnectionError):
+            pass
+
+
+def https_listener(path, bind, listen_port):
+    config = json.loads(path.read_text())
+    host = config['host'].lower()
+    if not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}', host):
+        raise ValueError('HTTPS host 应填写证书对应的域名或 IPv4 地址，不含协议和端口')
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(config['cert'], config['key'])
+    listener = HttpsServer((bind, listen_port), Handler)
+    listener.context = context
+    listener.address = f'{host}:{listener.server_port}'
+    return listener
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--thread',required=True)
@@ -363,5 +476,17 @@ if __name__=='__main__':
         hostname=lan
     hosts={f'{x}:{port}'.lower() for x in (lan,hostname,'localhost','127.0.0.1',socket.gethostname())}
     bootstrap()
-    httpd=ThreadingHTTPServer((args.bind,port),Handler)
-    httpd.serve_forever()
+    config = Path.home() / 'Library/Application Support/PencilDesk/https.json'
+    if config.is_file():
+        tls = https_listener(config, args.bind, port + 1)
+        secure_address = tls.address
+        threading.Thread(target=tls.serve_forever, daemon=True).start()
+    # The Mac launcher and QR page always stay reachable over loopback.
+    httpd=ThreadingHTTPServer(('127.0.0.1' if secure_address else args.bind,port),Handler)
+    stop = threading.Event()
+    watcher = threading.Thread(target=adapter.watch, args=(lambda:notify('history'),stop), daemon=True)
+    watcher.start()
+    try:
+        httpd.serve_forever()
+    finally:
+        stop.set()

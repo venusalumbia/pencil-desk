@@ -11,6 +11,9 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import shlex
+import sqlite3
+import read_note
 import stat
 import subprocess
 import threading
@@ -43,7 +46,8 @@ class _RpcError(BridgeError):
 
 
 class _RPC:
-    def __init__(self):
+    def __init__(self, listener=None):
+        self.listener = listener
         binary = (os.environ.get('PENCIL_CODEX_BIN') or shutil.which('codex')
                   or os.environ.get('CODEX_APP_RUNTIME_CLI_PATH'))
         if not binary:
@@ -58,6 +62,7 @@ class _RPC:
                 sock = str(default)
         except FileNotFoundError:
             pass
+        self.shared = bool(sock)
         transport = ['proxy','--sock',sock] if sock else ['--stdio']
         try:
             self.p = subprocess.Popen(
@@ -94,7 +99,9 @@ class _RPC:
             for line in self.p.stdout:
                 obj = json.loads(line)
                 if 'id' not in obj:
-                    if obj.get('method') == 'turn/completed':
+                    if self.listener:
+                        self.listener(obj.get('method'), obj.get('params') or {})
+                    elif obj.get('method') == 'turn/completed':
                         self.completed.put(obj['params'])
                     continue
                 if 'method' in obj:
@@ -336,11 +343,83 @@ def _note_context(note, quote, duplicate):
     return ('…' if left else '') + context[left:right].strip() + ('…' if right < len(context) else '')
 
 
-def _build_input(notes, question, *, summary='', round=None):
+def _plain(value):
+    # Compare a rendered fragment with Markdown, without treating rendered
+    # character offsets as offsets into the source.
+    value = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', value)
+    return re.sub(r'[\s*_~`|]+', '', html.unescape(value))
+
+
+def _locate(note, source):
+    hint = note.get('locator')
+    if not isinstance(hint, dict) or not source:
+        return ''
+    kind = hint.get('kind')
+    if kind not in ('item','section','text'):
+        return ''
+    sample = _plain(hint.get('sample',''))
+    heading = _plain(hint.get('heading',''))
+    if not sample:
+        return ''
+    index, message = source
+    matches = []
+    current = ''
+    fence = None
+    for number, line in enumerate(message['text'].splitlines(), 1):
+        delimiter = re.match(r'^\s*(`{3,}|~{3,})', line)
+        if delimiter:
+            mark = delimiter[1]
+            if not fence:
+                fence = mark
+            elif mark.startswith(fence):
+                fence = None
+            continue
+        if fence and kind != 'text':
+            continue
+        title = not fence and re.match(r'^\s{0,3}#{1,6}\s+(.+)',line)
+        if title:
+            if kind != 'section':
+                current = _plain(title[1])
+        normalized = _plain(line)
+        if (not heading or current.startswith(heading)) and sample in normalized:
+            if kind == 'text' and normalized.count(_plain(note.get('quote',''))) > 1:
+                return ''  # A line number cannot disambiguate two words on the same line.
+            if kind != 'section' or title:
+                matches.append(number)
+        if title:
+            current = _plain(title[1])
+    if len(matches) != 1:
+        return ''
+    role = '助手' if message['role'] == 'assistant' else '用户'
+    return f'对话第{index}条（{role}）第{matches[0]}行'
+
+
+def _reference(note, source):
+    hint = note.get('locator')
+    if not isinstance(hint, dict):
+        return ''
+    location = _locate(note,source)
+    heading = hint.get('heading','')
+    parts = [location] if location else []
+    if heading and (not location or hint.get('kind') == 'item'):
+        parts.append(heading[:48])
+    if hint.get('kind') == 'item':
+        parts.append('整项 ' + hint.get('label',''))
+    elif hint.get('kind') == 'section':
+        parts.append('整节')
+    elif not location:
+        return ''
+    return ' · '.join(parts)
+
+
+def _build_input(notes, question, *, summary='', round=None, messages=(), indexed=None, reader=''):
+    sources = {m['id']:(i,m) for i,m in enumerate(messages,1)}
     if question:
         intro = '请回答以下问题。'
     else:
         intro = f'第 {round} 轮批注' if round is not None else '批注'
+        if indexed and round is not None:
+            intro = f'第{round}轮批注'
         if summary:
             intro = f'总说明：{summary}\n\n{intro}'
     result = [_text_input(intro)]
@@ -351,17 +430,28 @@ def _build_input(notes, question, *, summary='', round=None):
         groups.setdefault(source,[]).append((index,note))
 
     for group in groups.values():
-        if len(group) > 1:
-            result.append(_text_input('同一原消息的批注'))
+        if len(group) > 1 and not indexed:
+            result.append(_text_input('\n同一原消息的批注'))
         for index, note in group:
             label = note.get('index')
             if type(label) is not int or label < 1 or label > 999999:
                 label = index
             fields = [] if question else [f'批注 {label}']
             quote = note.get('quote','').strip()
-            if quote:
-                fields.append(f'原文：「{_short_quote(quote)}」')
-            context = _note_context(note,quote,quotes[quote] > 1)
+            if indexed and label in indexed:
+                scope = {'item':'整项','section':'整节'}.get((note.get('locator') or {}).get('kind'),'')
+                prefix = '' if question else f'{label} '
+                excerpt = indexed[label]
+                limit = 380 if question else 72
+                if len(excerpt) > limit:
+                    excerpt = excerpt[:limit-1]+'…'
+                fields = [f'{prefix}{scope}「{excerpt}」']
+                context = ''
+            else:
+                ref = '' if 'sourceRef' in note else _reference(note, sources.get(note.get('messageId')))
+                if quote:
+                    fields.append(f'{ref or "原文"}：「{_short_quote(quote)}」')
+                context = '' if ref else _note_context(note,quote,quotes[quote] > 1)
             if context:
                 fields.append(f'附近原文：{context}')
             if note.get('text','').strip():
@@ -369,8 +459,11 @@ def _build_input(notes, question, *, summary='', round=None):
             images = note.get('images',[])
             if images:
                 fields.append(f'附图 {len(images)} 张')
-            result.append(_text_input('\n'.join(fields)))
+            result.append(_text_input(('\n' if indexed else '\n\n') + '\n'.join(fields)))
             result.extend(_image_inputs(images))
+    if reader:
+        hint = '（末尾可加批注号）' if len(notes) > 1 else ''
+        result.append(_text_input('\n按需读原文'+hint+' '+reader))
     return result
 
 
@@ -391,19 +484,124 @@ def _answer(turn):
     return '\n\n'.join(final)
 
 
+class RolloutTail:
+    """Use only complete new records as wakeups. thread/read remains authoritative."""
+    def __init__(self, path):
+        self.path = Path(path)
+        stat = self.path.stat()
+        self.inode, self.offset = stat.st_ino, stat.st_size
+
+    def changed(self):
+        with self.path.open('rb') as stream:
+            stat = os.fstat(stream.fileno())
+            if stat.st_ino != self.inode or stat.st_size < self.offset:
+                self.inode, self.offset = stat.st_ino, stat.st_size
+                return True
+            if stat.st_size == self.offset:
+                return False
+            stream.seek(self.offset)
+            visible = False
+            while stream.tell() < stat.st_size:
+                line = stream.readline()
+                if not line.endswith(b'\n'):
+                    break
+                self.offset = stream.tell()
+                try:
+                    record = json.loads(line)
+                except (ValueError,UnicodeError):
+                    continue
+                payload = record.get('payload') or {}
+                if not isinstance(payload, dict):
+                    continue
+                kind = payload.get('type')
+                if record.get('type') == 'response_item' and kind == 'message':
+                    role = payload.get('role')
+                    if role == 'user' or (role == 'assistant' and payload.get('phase') != 'commentary'):
+                        visible = True
+                if record.get('type') == 'event_msg' and kind in (
+                    'user_message','task_complete','turn_aborted','thread_rolled_back'):
+                    visible = True
+            return visible
+
+
+def _visible_event(method, params, thread_id):
+    if params.get('threadId') != thread_id:
+        return False
+    if method in ('turn/started','turn/completed','thread/name/updated','thread/reverted'):
+        return True
+    if method not in ('item/started','item/completed'):
+        return False
+    item = params.get('item') or {}
+    return item.get('type') == 'userMessage' or (
+        method == 'item/completed' and item.get('type') == 'agentMessage' and item.get('phase') != 'commentary')
+
+
 class Bridge:
     def __init__(self, thread_id, data_dir):
         self.thread_id = str(uuid.UUID(thread_id))
         self.state_dir = Path(data_dir) / 'codex-receipts'
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.consumer_lock = threading.Lock()
+        self.sources = ()
+        self.cwd = None
+
+    def watch(self, changed, stop):
+        """Subscribe without acquiring a second writer on the desktop's thread."""
+        while not stop.is_set():
+            wake, visible = threading.Event(), threading.Event()
+
+            def receive(method, params):
+                if _visible_event(method, params, self.thread_id):
+                    visible.set()
+                    wake.set()
+                elif method == 'fs/changed' and params.get('watchId') == 'desk':
+                    wake.set()
+
+            try:
+                with _RPC(receive) as rpc:
+                    meta = rpc.call('thread/read', {'threadId':self.thread_id})['thread']
+                    # Only rejoin an already loaded shared daemon thread. On the
+                    # usual desktop stdio transport, resume would request ownership.
+                    if rpc.shared and meta.get('status',{}).get('type') in ('active','idle'):
+                        try:
+                            rpc.call('thread/resume', {'threadId':self.thread_id,'excludeTurns':True})
+                        except BridgeError:
+                            pass
+                    tail = RolloutTail(meta['path']) if meta.get('path') else None
+                    subscribed = False
+                    if tail:
+                        try:
+                            rpc.call('fs/watch', {'watchId':'desk','path':str(tail.path)})
+                            subscribed = True
+                        except BridgeError:
+                            pass
+                    changed()
+                    while not stop.is_set() and rpc.p.poll() is None:
+                        # A cheap local stat covers missed file events, including
+                        # older servers with no fs/watch. Never poll the full log.
+                        if wake.wait(2 if subscribed else 0.6):
+                            if stop.wait(0.09):
+                                return
+                            wake.clear()
+                        dirty = visible.is_set()
+                        visible.clear()
+                        if tail and tail.changed():
+                            dirty = True
+                        if dirty:
+                            changed()
+            except (BridgeError, OSError, ValueError, KeyError):
+                pass
+            stop.wait(5)
 
     def history(self):
         with _RPC() as rpc:
             thread = rpc.call('thread/read',{'threadId':self.thread_id})['thread']
-            messages, pending = [], []
+            messages, pending, turns = [], [], {}
+            self.cwd = thread.get('cwd')
             for turn in _turns(rpc,thread):
                 for item in turn['items']:
+                    if item.get('id'):
+                        turns[item['id']] = turn.get('id')
                     if item['type'] == 'agentMessage' and item.get('phase') != 'commentary':
                         if item.get('text'):
                             messages.append({'id':item['id'],'role':'assistant','text':item['text']})
@@ -440,6 +638,10 @@ class Bridge:
                 if m.get('role') == 'user':
                     m['images'] = [url for url in m['images'] if url]
             title = thread.get('name') or thread.get('preview','')[:80] or 'Codex 会话'
+            for m in messages:
+                m['sourceVersion'] = read_note.version(m['text'])
+            self.sources = tuple({'id':m['id'],'role':m['role'],'text':m['text'],
+                                  'turnId':turns.get(m['id'])} for m in messages)
             return {'title':title,'messages':messages}
 
     @contextmanager
@@ -458,6 +660,47 @@ class Bridge:
                 os.replace(tmp,path)
             yield state, save
 
+    def prepare(self, job_id, notes, question, *, summary='', round=None):
+        messages = self.sources
+        sources = {m['id']:m for m in messages}
+        entries, indexed, reader = {}, {}, ''
+        labels = [n.get('index', i) for i,n in enumerate(notes,1)]
+        if all(type(k) is int and 1 <= k <= 999999 for k in labels) and len(set(labels)) == len(labels):
+            for label,n in zip(labels,notes):
+                m = sources.get(n.get('messageId'))
+                if not m or 'sourceRef' not in n:
+                    continue
+                try:
+                    excerpt = read_note.extract(m['text'], n['sourceRef'], separator='')
+                except ValueError:
+                    continue
+                quote = n.get('quote','').strip()
+                kind = (n.get('locator') or {}).get('kind','text')
+                if not quote or not excerpt.strip():
+                    continue
+                if kind == 'text':
+                    if ''.join(excerpt.split()) != ''.join(quote.split()):
+                        continue
+                elif _plain(quote) not in _plain(excerpt):
+                    continue
+                entries[label] = (m,n['sourceRef'])
+                if question:
+                    excerpt = read_note.extract(m['text'],n['sourceRef'])
+                    indexed[label] = read_note.distinguish(m['text'],n['sourceRef']['ranges'],excerpt)
+                else:
+                    indexed[label] = quote
+        if entries and not question:
+            script = Path(read_note.__file__).resolve()
+            if self.cwd and script.is_relative_to(self.cwd):
+                script = script.relative_to(self.cwd)
+            try:
+                key = read_note.save(self.state_dir.parent/'references.sqlite3',self.thread_id,job_id,entries)
+                reader = f'python3 {shlex.quote(str(script))} {key}'
+            except (ValueError,sqlite3.Error,OSError):
+                indexed.clear()  # Deliver the original quotation if storage is unavailable.
+        return _build_input(notes,question,summary=summary,round=round,messages=messages,
+                            indexed=indexed,reader=reader)
+
     def submit(self, job_id, notes, question=False, *, summary='', round=None):
         client_id = str(uuid.uuid5(uuid.NAMESPACE_URL,f'pencil-desk:{self.thread_id}:{job_id}'))
         with self._journal(job_id) as (state,save):
@@ -473,7 +716,12 @@ class Bridge:
                 raise BridgeError('delivery_unknown','前次投递回执缺失，请在 Codex 中核对。',True)
             new_turn = not state.get('turn')
             if new_turn:
-                content = _build_input(notes,question,summary=summary,round=round)
+                if not self.sources and any(n.get('locator') or n.get('sourceRef') for n in notes):
+                    try:
+                        self.history()
+                    except BridgeError:
+                        pass  # Retain the saved quotation when history is unavailable.
+                content = self.prepare(job_id,notes,question,summary=summary,round=round)
                 state.update(digest=digest,question=question,input_version=2)
             with _RPC() as rpc:
                 if question and not state.get('target'):

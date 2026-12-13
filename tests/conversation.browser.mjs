@@ -8,7 +8,8 @@ import { extname, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 
 test('circles anchor exact text and image pixels, survive reflow and support reopening', async () => {
-  const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine = process.env.TEST_BROWSER || 'chromium'
+  const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
   const root = fileURLToPath(new URL('../public/', import.meta.url))
   const server = createServer(async (req, res) => {
     if (req.url === '/') {
@@ -34,8 +35,9 @@ test('circles anchor exact text and image pixels, survive reflow and support reo
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   let browser
   try {
-    browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true })
+    browser = await engines[engine].launch({ executablePath: engine === 'chromium' ? process.env.CHROME_BIN : undefined, headless: true })
     const page = await browser.newPage()
+    page.setDefaultTimeout(5000)
     await page.goto('http://127.0.0.1:' + server.address().port)
     const loaded = await page.evaluate(async () => {
       try {
@@ -63,7 +65,7 @@ test('circles anchor exact text and image pixels, survive reflow and support reo
         ctx.fillRect(0, 0, 150, 80)
         conversation.setMessages([
           {
-            id: 'a',
+            id: 'a', sourceVersion: 'f'.repeat(64),
             role: 'assistant',
             text: 'left target. Many words fit in the space before the second **target**.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n`code`\n\n<script>window.bad=true</script> [unsafe](javascript:alert%281%29)',
             images: [pic.toDataURL()]
@@ -107,6 +109,8 @@ test('circles anchor exact text and image pixels, survive reflow and support reo
     const first = await page.evaluate(() => created[0].anchor)
     assert.equal(first.quote, 'target')
     assert.equal(first.messageId, 'a')
+    assert.deepEqual(first.sourceRef.ranges, [[61,67]])
+    assert.equal(first.confidence,'high')
     await page.evaluate(() => conversation.setNotes([{ id: 'n', index: 1, anchor: created[0].anchor }]))
     await page.locator('#chat').evaluate((e) => (e.style.width = '290px'))
     await page.waitForTimeout(100)
@@ -173,9 +177,15 @@ test('circles anchor exact text and image pixels, survive reflow and support reo
       right = Math.max(...lines.map((r) => r.x + r.w)) + 1
     const top = lines[0].y - 1,
       bottom = lines.at(-1).y + lines.at(-1).h + 1
-    const cdp = await page.context().newCDPSession(page)
+    const cdp = engine === 'chromium' ? await page.context().newCDPSession(page) : null
     const dispatch = (type, x, y) =>
-      cdp.send('Input.dispatchMouseEvent', {
+      !cdp ? page.evaluate(({type,x,y}) => {
+        const name = {mousePressed:'pointerdown',mouseMoved:'pointermove',mouseReleased:'pointerup'}[type]
+        document.querySelector('.pd-message-body').dispatchEvent(new PointerEvent(name, {
+          pointerType:'pen', pointerId:42, isPrimary:true, bubbles:true, cancelable:true,
+          clientX:x, clientY:y, button:0, buttons:name==='pointerup'?0:1
+        }))
+      },{type,x,y}) : cdp.send('Input.dispatchMouseEvent', {
         type,
         x,
         y,
@@ -208,10 +218,15 @@ test('circles anchor exact text and image pixels, survive reflow and support reo
     const threadBox = await page.locator('#chat').boundingBox()
     const x = threadBox.x + 80,
       y = threadBox.y + 240
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
-    for (let i = 1; i <= 6; i++)
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - i * 18 }] })
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    if (cdp) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      for (let i = 1; i <= 6; i++)
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - i * 18 }] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    } else {
+      await page.mouse.move(x,y)
+      await page.mouse.wheel(0,115)
+    }
     await page.waitForFunction(() => document.querySelector('#chat').scrollTop > 60)
     assert.equal(await page.evaluate(() => created.length), 3)
     await page.evaluate(() => {
@@ -329,6 +344,88 @@ test('circles anchor exact text and image pixels, survive reflow and support reo
       const [r, , b] = color.match(/\d+/g).map(Number)
       assert.ok(b > r + 45, color)
     }
+    await page.evaluate(() => {
+      conversation.setNotes([])
+      conversation.setMode(true)
+      conversation.setMessages([{id:'s',role:'assistant',sourceVersion:'e'.repeat(64),
+        text:'😀开头\r\n\r\n## 1. 测试\r\n### 子标题\r\n正文\r\n## 下一节'}])
+      document.querySelector('#chat').scrollTop = 0
+    })
+    const title = await page.locator('h2').first().evaluate(el=>{
+      const r=document.createRange()
+      r.selectNodeContents(el)
+      return r.getBoundingClientRect().toJSON()
+    })
+    await circle(title)
+    const section = await page.evaluate(()=>created.at(-1).anchor)
+    assert.equal(section.locator.kind,'section')
+    assert.deepEqual(section.sourceRef.ranges,[[8,29]])
+    await page.evaluate(() => {
+      conversation.setMessages([{id:'w',role:'assistant',sourceVersion:'e'.repeat(64),
+        text:'左 **轻微弯曲的下划线** 右'}])
+    })
+    const w = await page.locator('strong').boundingBox()
+    const waveY = w.y+w.height+1
+    await page.mouse.move(w.x+1,waveY)
+    await page.mouse.down()
+    await page.mouse.move(w.x+w.width/2,waveY+4,{steps:5})
+    await page.mouse.move(w.x+w.width-1,waveY,{steps:5})
+    await page.mouse.up()
+    await page.mouse.click(w.x+w.width+39,waveY+10)
+    const wave = await page.evaluate(()=>created.at(-1).anchor)
+    assert.equal(wave.quote,'轻微弯曲的下划线')
+    assert.equal(wave.confidence,'high')
+    assert.equal(await page.evaluate(()=>captures.at(-1) === null),true)
+    await page.evaluate(() => {
+      conversation.setMessages([{id:'h',role:'assistant',sourceVersion:'e'.repeat(64),
+        text:'## 1. 例子 **1**\n正文'}])
+    })
+    await circle(await page.locator('h2 strong').boundingBox())
+    const digit = await page.evaluate(()=>created.at(-1).anchor)
+    assert.equal(digit.locator.kind,'text')
+    assert.equal(digit.quote,'1')
+    assert.deepEqual(digit.sourceRef.ranges,[[11,12]])
+
+    // The middle can dip beyond the per-glyph hit band, even into the next
+    // row. Only the endpoints of a single underline set the text boundaries.
+    async function dippedLine(text, reverse) {
+      return page.evaluate(({text, reverse}) => {
+        conversation.setMessages([{id:'dip',role:'assistant',sourceVersion:'d'.repeat(64),text}])
+        const body = document.querySelector('.pd-message-body')
+        const first = body.querySelector('p')
+        const range = document.createRange()
+        range.selectNodeContents(first.querySelector('em') || first)
+        const row = range.getBoundingClientRect()
+        const x = row.left + 1, end = row.right - 1, y = row.bottom + 1
+        const path = [[x,y],[x+0.3*(end-x),y],[x+0.45*(end-x),y+11],
+          [x+0.65*(end-x),y+12],[end,y]]
+        if (reverse) path.reverse()
+        const send = (type,[clientX,clientY]) => body.dispatchEvent(new PointerEvent(type,{
+          clientX,clientY,button:0,buttons:type==='pointerup'?0:1,
+          pointerId:92,pointerType:'pen',isPrimary:true,cancelable:true,bubbles:true
+        }))
+        const before = created.length
+        send('pointerdown',path[0])
+        for (const p of path.slice(1)) send('pointermove',p)
+        send('pointerup',path.at(-1))
+        send('pointerdown',[end+36,y+20])
+        send('pointerup',[end+36,y+20])
+        if (created.length !== before+1) throw Error('expected one new annotation')
+        return {anchor:created.at(-1).anchor, capture:!!captures.at(-1)}
+      }, {text,reverse})
+    }
+    const forward = await dippedLine('没有成功建立文字索引。',false)
+    assert.equal(forward.anchor.quote,'没有成功建立文字索引。')
+    assert.deepEqual(forward.anchor.sourceRef.ranges,[[0,11]])
+    assert.equal(forward.capture,false)
+    const backward = await dippedLine('没有成功**建立文字**索引。',true)
+    assert.equal(backward.anchor.quote,'没有成功建立文字索引。')
+    assert.deepEqual(backward.anchor.sourceRef.ranges,[[0,4],[6,10],[12,15]])
+    assert.equal(backward.capture,false)
+    const adjacent = await dippedLine('左*这段文字😀需要完整保留*右\n下一行不能被选中。',false)
+    assert.equal(adjacent.anchor.quote,'这段文字😀需要完整保留')
+    assert.deepEqual(adjacent.anchor.sourceRef.ranges,[[2,14]])
+    assert.equal(adjacent.capture,false)
   } finally {
     await browser?.close()
     await new Promise((done) => server.close(done))

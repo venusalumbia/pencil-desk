@@ -170,3 +170,24 @@ class TestService(unittest.TestCase):
             with patch.object(server.socket, 'socket') as tunnel:
                 tunnel.return_value.__enter__.return_value.getsockname.return_value = ('172.19.0.1', 12345)
                 self.assertEqual(server.local_ip(), '192.0.2.42')
+
+    def test_push_is_authenticated_invalidates_cache_and_returns_delta(self):
+        self.assertEqual(self.req('/api/events',headers={'Cookie':''})[0],401)
+        _,base,h=self.req('/api/history')
+        req=Request('http://'+self.host+'/api/events',headers={'Cookie':self.auth})
+        with urlopen(req,timeout=3) as stream:
+            self.assertEqual(stream.headers.get_content_type(),'text/event-stream')
+            self.assertEqual(stream.readline(),b'data: ready\n')
+            stream.readline()
+            msg={'id':'new','role':'assistant','text':'最新消息'}
+            server.adapter.history=lambda: dict(base,messages=base['messages']+[msg])
+            server.notify('history')
+            self.assertEqual(stream.readline(),b'data: history\n')
+            stream.readline()
+            headers={'If-None-Match':h['ETag'],'X-Desk-Delta':'1'}
+            code,delta,h2=self.req('/api/history',headers=headers)
+            self.assertEqual((code,delta['base'],delta['keep'],delta['messages']),(200,h['ETag'],1,[msg]))
+            self.assertEqual(self.req('/api/history',headers={'If-None-Match':h2['ETag']})[0],304)
+            self.assertEqual(self.req('/api/history',headers={'If-None-Match':h['ETag']})[1]['messages'],base['messages']+[msg])
+            self.req('/api/docs',{'id':'test','value':{},'version':0})
+            self.assertEqual(stream.readline(),b'data: docs\n')

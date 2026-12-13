@@ -137,3 +137,63 @@ class BridgeTests(unittest.TestCase):
             f.write_text(json.dumps({'type':'response_item','payload':{'role':'user','content':content}}))
             self.assertEqual(_rollout_images(f, {'/old/p.png','/other/p.png'}),
                              {'/old/p.png':'data:image/png;base64,AAAA'})
+
+class LocatorTests(unittest.TestCase):
+    def test_item_and_section_resolve_against_original_markdown(self):
+        source = '## 旧版\n1. 重复项\n\n## 新版\n1. **重复项**\n   这一行不需要重发。\n2. 其他项\n\n## 结束'
+        messages = [{'id':'r','role':'assistant','text':source}]
+        notes = [
+            dict(messageId='r', quote='重复项', text='改掉这一项',
+                 locator=dict(kind='item',label='1.',heading='新版',sample='重复项'), images=[]),
+            dict(messageId='r', quote='新版', text='保留章节结构',
+                 locator=dict(kind='section',label='',heading='',sample='新版'), images=[])]
+        output = ''.join(v['text'] for v in _build_input(notes,False,messages=messages))
+        self.assertIn('第5行',output)
+        self.assertIn('整项',output)
+        self.assertIn('第4行',output)
+        self.assertIn('整节',output)
+        self.assertNotIn('不需要重发',output)
+        self.assertEqual(output.count('重复项'),1)
+        self.assertNotIn('附近原文',output)
+
+    def test_unresolved_location_does_not_guess(self):
+        note = dict(messageId='m',quote='是',context='图表：「是」',contextNeeded=True,
+                    locator=dict(kind='text',sample='是',label='',heading=''))
+        for source in ('是\n是','已变更'):
+            out = _build_input([note],True,messages=[dict(id='m',role='assistant',text=source)])
+            msg = ''.join(v['text'] for v in out)
+            self.assertIn('图表',msg)
+            self.assertNotIn('第1行',msg)
+
+    def test_rollout_wakes_on_complete_visible_records_only(self):
+        from bridge import RolloutTail
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d)/'x.jsonl'
+            file.write_text('historical data\n')
+            tail = RolloutTail(file)
+            def add(record):
+                with file.open('ab') as f: f.write(record)
+                return tail.changed()
+            self.assertFalse(add(b'{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary"}}\n'))
+            self.assertFalse(add(b'{"type":"response_item","payload":{"type":"message","role":"us'))
+            self.assertTrue(add(b'er"}}\n'))
+            self.assertFalse(add(b'{"type":"event_msg","payload":{"type":"token_count"}}\n'))
+            self.assertTrue(add(b'{"type":"event_msg","payload":{"type":"task_complete"}}\n'))
+            self.assertFalse(tail.changed())
+            file.write_text('')
+            self.assertTrue(tail.changed())
+
+    def test_ambiguous_word_on_one_line_keeps_its_short_context(self):
+        note = dict(messageId='m',quote='保留',context='第二列「保留」',contextNeeded=True,
+                    locator=dict(kind='text',sample='第二列保留',label='',heading=''))
+        source = '第一列保留，第二列保留'
+        out = _build_input([note],False,messages=[dict(id='m',role='assistant',text=source)])
+        self.assertIn('第二列',''.join(v['text'] for v in out))
+
+    def test_native_events_ignore_progress_and_other_threads(self):
+        from bridge import _visible_event
+        self.assertTrue(_visible_event('turn/completed',{'threadId':'a'},'a'))
+        self.assertFalse(_visible_event('turn/completed',{'threadId':'b'},'a'))
+        self.assertTrue(_visible_event('item/started',{'threadId':'a','item':{'type':'userMessage'}},'a'))
+        self.assertFalse(_visible_event('item/completed',{'threadId':'a','item':{
+            'type':'agentMessage','phase':'commentary'}},'a'))

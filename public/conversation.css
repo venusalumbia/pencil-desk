@@ -232,3 +232,17 @@
   color: #756d62;
   font-style: italic;
 }
+
+.pd-message-body li:has(> .pd-marker) {
+  list-style: none;
+  position: relative;
+}
+.pd-marker {
+  position: absolute;
+  inset-inline-end: calc(100% + .32em);
+  top: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.pd-marker::before { content: attr(data-label); }

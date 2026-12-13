@@ -1,3 +1,4 @@
+import { indexBlocks, locateSource } from './source-map.js'
 import { marked } from './vendor/conversation/marked.esm.js'
 import DOMPurify from './vendor/conversation/purify.es.js'
 
@@ -37,7 +38,10 @@ function allowedUrl(value, image = false) {
 function renderBody(el, message) {
   const renderer = new marked.Renderer()
   renderer.html = ({ text }) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const html = marked.parse(String(message.text || ''), { renderer, breaks: true, gfm: true })
+  const source = String(message.text || '')
+  const options = { ...marked.defaults, renderer, breaks: true, gfm: true }
+  const tokens = marked.lexer(source,options)
+  const html = marked.parser(tokens,options)
   const fragment = DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
     ALLOWED_TAGS: tags,
@@ -71,8 +75,87 @@ function renderBody(el, message) {
     placeholder.textContent = label ? '图片暂缺 · ' + label : '图片暂缺'
     fragment.append(placeholder)
   }
+  numberLists(fragment)
   el.replaceChildren(fragment)
+  indexBlocks(el, source, tokens)
 }
+// Browser list markers are not text nodes. Use a measurable, empty span
+// with generated content so offsets in existing annotations stay unchanged.
+function numberLists(fragment) {
+  for (const list of fragment.querySelectorAll('ol, ul')) {
+    let number = list.tagName === 'OL' ? list.start : null
+    for (const li of list.children) {
+      if (li.tagName !== 'LI') continue
+      const marker = make('span', 'pd-marker')
+      marker.dataset.label = number === null ? '•' : number++ + '.'
+      marker.setAttribute('aria-hidden', 'true')
+      li.prepend(marker)
+    }
+  }
+}
+const headings = 'h1,h2,h3,h4,h5,h6'
+const prefixNumber = /^(?:[①-⑳]|[（(][0-9一二三四五六七八九十]+[）)]|(?:\d{1,4}|[一二三四五六七八九十百]+)[、.．)）](?!\d))/
+const compact = text => text.replace(/\s+/g, ' ').trim()
+function previousHeading(body, block) {
+  let heading = ''
+  for (const h of body.querySelectorAll(headings)) {
+    if (h === block || !(h.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)) break
+    heading = compact(h.textContent)
+  }
+  return heading.slice(0, 64)
+}
+function structure(body, hit, loop, box, open) {
+  // Only promote a marker when the stroke targets the gutter. A long
+  // selection crossing it, or a word inside the item, stays literal.
+  if (!open && box.width < 85) {
+    const markers = [...body.querySelectorAll('.pd-marker')]
+    const matches = markers.filter(m => selected(m.getBoundingClientRect(), loop))
+    if (matches.length === 1) {
+      const marker = matches[0], li = marker.parentElement, rect = marker.getBoundingClientRect()
+      const sample = compact(li.innerText.split('\n').find(s => s.trim()) || '').slice(0, 88)
+      if (sample && (box.left+box.right)/2 <= rect.right + 2) {
+        return { marker: markers.indexOf(marker), rect, locator: {
+          kind: 'item', label: marker.dataset.label, heading: previousHeading(body,li), sample
+        }}
+      }
+    }
+  }
+  if (!hit.quote || !hit.firstNode) return
+  const block = hit.firstNode.parentElement.closest(headings+',li,p,td,th,pre,blockquote')
+  if (!block || !block.contains(hit.lastNode)) return
+  const heading = previousHeading(body, block)
+  const quote = compact(hit.quote)
+  const title = compact(block.textContent)
+  const label = title.match(prefixNumber)?.[0] || ''
+  // A single Markdown paragraph may have several numbered lines, with
+  // the number, bold text and links in separate nodes. Split at actual
+  // line breaks, never at a soft wrap caused by the iPad's screen width.
+  const range = document.createRange()
+  function lines() {
+    const fragment = range.cloneContents()
+    for (const br of fragment.querySelectorAll('br')) br.replaceWith('\n')
+    return fragment.textContent.split('\n')
+  }
+  range.selectNodeContents(block)
+  range.setEnd(hit.firstNode,hit.firstOffset)
+  const before = lines().at(-1)
+  if (block.matches(headings) && (quote === title || (label && !before.trim() && label.startsWith(quote)))) {
+    return { locator: { kind: 'section', heading: '', label: '', sample: title.slice(0,88) } }
+  }
+  range.selectNodeContents(block)
+  range.setStart(hit.firstNode,hit.firstOffset)
+  const after = lines()[0]
+  if (!block.matches('pre,'+headings) && !hit.firstNode.parentElement.closest('code') && !before.trim()) {
+    const number = after.match(prefixNumber)?.[0]
+    if (number && number.startsWith(quote)) {
+      const sample = compact(after.slice(number.length))
+      if (sample) return { locator: { kind: 'item', label: number, heading, sample: sample.slice(0,88) } }
+    }
+  }
+  const sample = compact(before.slice(-22) + after.slice(0, 56))
+  return { locator: { kind: 'text', heading, label: '', sample: sample || quote.slice(0, 88) } }
+}
+
 function bounds(points) {
   let left = Infinity,
     right = -Infinity,
@@ -159,15 +242,50 @@ function hitOpenMark(rect, points) {
   }
   return false
 }
+// A single, mostly horizontal stroke selects a continuous interval on one
+// visual row. The pen can drift below the text between the two endpoints.
+function underlineRange(glyphs, points) {
+  let left = points[0], right = points.at(-1)
+  if (left.x > right.x) [left, right] = [right, left]
+  const box = bounds(points)
+  const width = right.x - left.x
+  if (!glyphs.length || width < Math.max(3 * box.height, 0.8 * box.width)) return
+  let travel = 0
+  for (let i = 1; i < points.length; i++) travel += length(points[i-1],points[i])
+  if (travel > 1.25 * width) return
+
+  function endpoint(p, start) {
+    let best = -1, distance = Infinity
+    for (const [i,{rect}] of glyphs.entries()) {
+      // A tiny overshoot at a boundary shouldn't pick up an adjacent letter.
+      const inset = Math.min(1.5, rect.width * 0.15)
+      if (start ? rect.right <= p.x + inset : rect.left >= p.x - inset) continue
+      const gap = Math.max(rect.left - p.x, p.x - rect.right, 0)
+      const dy = Math.abs(rect.bottom - p.y)
+      if (gap > rect.height * 0.5 || dy > rect.height * 0.55) continue
+      if (gap + dy < distance) {
+        best = i
+        distance = gap + dy
+      }
+    }
+    return best
+  }
+  const start = endpoint(left, true), end = endpoint(right, false)
+  if (start < 0 || end < start) return
+  const first = glyphs[start], last = glyphs[end]
+  const block = first.node.parentElement.closest(headings+',li,p,td,th,pre,blockquote')
+  if (!block || !block.contains(last.node) || box.height > first.rect.height) return
+  const interval = glyphs.slice(start, end + 1)
+  if (rowBoxes(interval.map(g => g.rect)).length !== 1) return
+  return interval
+}
+
 function hitText(body, points, box, open) {
-  const spans = [],
-    rects = [],
-    lines = []
+  const glyphs = []
   const r = document.createRange()
   for (const { node, start: base } of textNodes(body)) {
     r.selectNodeContents(node)
     if (!areaOverlap(r.getBoundingClientRect(), box)) continue
-    let span = null
     // Split long text ranges spatially before measuring individual glyphs.
     function visit(a, b) {
       if (a === b) return
@@ -184,25 +302,39 @@ function hitText(body, points, box, open) {
           return
         }
       }
-      if (!(open ? hitOpenMark(rect, points) : selected(rect, points))) return
-      if (span && span.end === base + a) {
-        span.end = base + b
-        span.text += node.data.slice(a, b)
-      } else {
-        span = { start: base + a, end: base + b, text: node.data.slice(a, b) }
-        spans.push(span)
-      }
-      rects.push(rect)
-      const last = lines.at(-1)
-      if (!last || Math.abs(last.y - rect.bottom) > Math.max(3, rect.height * 0.32))
-        lines.push({ y: rect.bottom, text: node.data.slice(a, b) })
-      else last.text += node.data.slice(a, b)
+      if (open || selected(rect, points)) glyphs.push({ node, base, a, b, rect })
     }
     visit(0, node.length)
   }
+  const underline = open && underlineRange(glyphs, points)
+  const spans = [], parts = [], rects = [], lines = []
+  for (const {node,base,a,b,rect} of underline || glyphs) {
+    if (open && !underline && !hitOpenMark(rect, points)) continue
+    const text = node.data.slice(a,b)
+    const prior = parts.at(-1)
+    if (prior?.node === node && prior.span.end === base+a) {
+      prior.span.end = base+b
+      prior.span.text += text
+    } else {
+      const span = {start:base+a, end:base+b, text}
+      spans.push(span)
+      parts.push({node,span,base})
+    }
+    rects.push(rect)
+    const last = lines.at(-1)
+    if (!last || Math.abs(last.y - rect.bottom) > Math.max(3, rect.height * 0.32))
+      lines.push({ y:rect.bottom, text })
+    else last.text += text
+  }
+  const first = parts[0]
   return {
     spans,
     rects,
+    firstNode: first?.node,
+    firstOffset: first && first.span.start - first.base,
+    lastNode: parts.at(-1)?.node,
+    parts,
+    underline: !!underline,
     quote: lines
       .map((l) => l.text.trim())
       .filter(Boolean)
@@ -321,12 +453,15 @@ function hitImage(body, points, box) {
 }
 function getGeometry(body, anchor) {
   const base = body.getBoundingClientRect(),
-    rects = spanRects(body, anchor)
+    rects = anchor.reference === 'marker' ? [] : spanRects(body, anchor)
   const rows = rowBoxes(rects)
   let reference = rects.length ? union(rects) : base
   if (anchor.reference === 'image') {
     const img = body.querySelectorAll('img')[anchor.imageIndex]
     if (img) reference = img.getBoundingClientRect()
+  } else if (anchor.reference === 'marker') {
+    const marker = body.querySelectorAll('.pd-marker')[anchor.marker]
+    if (marker) reference = marker.getBoundingClientRect()
   } else if (anchor.reference === 'body') reference = base
   const ink = anchor.reference === 'text' && !rects.length ? anchor.fallbackInk : anchor.ink
   const raw = ink?.length ? screenPoints(ink, reference) : ellipse(reference)
@@ -685,6 +820,7 @@ export function createConversation(
       item.head.textContent = m.role === 'user' ? '你' : '助手'
       if (item.article !== messagesEl.children[index])
         messagesEl.insertBefore(item.article, messagesEl.children[index] || null)
+      item.sourceVersion = m.sourceVersion
       const imageKey = JSON.stringify([m.images || [], m.imagesUnavailable || []])
       if (item.text !== m.text || item.imageKey !== imageKey) {
         renderBody(item.body, m)
@@ -717,8 +853,9 @@ export function createConversation(
     const body = item.body,
       hit = hitText(body, loop, search, open),
       image = hitImage(body, loop, open ? padBounds(box, 1) : box)
-    const reference = image ? 'image' : hit.rects.length ? 'text' : 'body'
-    const r = image?.rect || (hit.rects.length ? union(hit.rects) : body.getBoundingClientRect())
+    const target = !image && structure(body, hit, loop, box, open)
+    const reference = image ? 'image' : target?.rect ? 'marker' : hit.rects.length ? 'text' : 'body'
+    const r = image?.rect || target?.rect || (hit.rects.length ? union(hit.rects) : body.getBoundingClientRect())
     const full = body.innerText
     const plain = body.textContent,
       spans = hit.spans,
@@ -738,7 +875,13 @@ export function createConversation(
       rows: rowBoxes(hit.rects).length,
       sourceWidth: r.width
     }
-    if (open) {
+    if (target?.locator) {
+      anchor.locator = target.locator
+      if (target.rect) anchor.marker = target.marker
+      if (target.locator.kind !== 'text') anchor.quote = target.locator.sample
+    }
+    if (hit.underline) anchor.strokeKind = 'underline'
+    else if (open) {
       const first = loop[0],
         last = loop.at(-1),
         dx = last.x - first.x,
@@ -747,7 +890,11 @@ export function createConversation(
       const straight = loop.every(
         (p) => Math.abs(dx * (first.y - p.y) - (first.x - p.x) * dy) / chord <= Math.max(2, box.width * 0.025)
       )
-      anchor.strokeKind = straight && box.width > box.height * 3 ? 'underline' : 'mark'
+      const row = rowBoxes(hit.rects)
+      const travel = loop.slice(1).reduce((sum,p,i) => sum+length(loop[i],p),0)
+      const shallow = row.length === 1 && box.height <= row[0].height * 0.4 &&
+        box.width >= 4 * box.height && travel <= chord * 1.2 && box.top >= row[0].top + row[0].height * 0.55
+      anchor.strokeKind = (straight && box.width > box.height * 3) || shallow ? 'underline' : 'mark'
     }
     if (spans.length) {
       anchor.affix = {
@@ -765,11 +912,15 @@ export function createConversation(
       .filter((n) => n.anchor?.messageId === messageId)
       .map(currentGeometry)
       .filter(Boolean)
-    // Keep the original appearance for pictures, white space, and previous ink.
-    const capture =
-      reference !== 'text' ||
-      anchor.strokeKind === 'mark' ||
+    if (!image) {
+      const ref = locateSource(body,hit,target,item.sourceVersion)
+      if (ref) anchor.sourceRef = ref
+    }
+    const separated = spans.some((s,i) => i && plain.slice(spans[i-1].end,s.start).trim())
+    const ambiguous = !target || separated || (item.sourceVersion && !anchor.sourceRef)
+    const capture = !!image || !!ambiguous || anchor.strokeKind === 'mark' ||
       existing.some((g) => areaOverlap(padBounds(g.box, 2), search))
+    anchor.confidence = capture ? 'low' : 'high'
     const picture = capture ? snapshot(body, [loop], box, image, existing).catch(() => null) : null
     return { anchor, picture, body, image, existing }
   }
@@ -797,6 +948,7 @@ export function createConversation(
     const u = ((c.x - a.x) * uy - (c.y - a.y) * ux) / determinant
     if (t < 0.18 || t > 0.82 || u < 0.18 || u > 0.82) return false
     anchor.strokeKind = 'mark'
+    anchor.confidence = 'low'
     anchor.extraInk = [localPoints(shrinkPoints(stroke), geometry.reference)]
     const shapes = [...geometry.shapes, stroke]
     selection.picture = snapshot(body, shapes, bounds(shapes.flat()), image, existing).catch(() => null)

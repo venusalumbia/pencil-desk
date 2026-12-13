@@ -1,3 +1,4 @@
+import { createVoice } from './voice.js'
 import { createConversation, renderMessageBody } from './conversation.js'
 import { createDrawing, drawingPNG, hasDrawing } from './drawing.js'
 import { createSketchExpansion } from './sketch-expand.js'
@@ -285,7 +286,7 @@ async function flushDocs() {
   }
 }
 const conversation = createConversation($('reader'), {
-  onGestureChange: refreshHistory,
+  onGestureChange: () => { refreshHistory(); refreshJump() },
   onMark: () => { redoStack.length = 0 },
   onCreate: (anchor, rect, capture) => {
     const n = {
@@ -432,6 +433,9 @@ function summaryKey(round = annotationGroups().round) {
 function summaryText(round) {
   return docs.get(summaryKey(round))?.value?.text || ''
 }
+const commentVoice = createVoice($('comment-voice'), $('comment'), () => showTypingEntry(false),
+  active => { $('editor-done').disabled = busy || (active && note(opened)?.kind === 'question') })
+const summaryVoice = createVoice($('summary-voice'), $('summary-text'))
 function openSummary() {
   closeEditor()
   editingSummaryRound = annotationGroups().round
@@ -442,6 +446,7 @@ function openSummary() {
   $('summary-text').focus({ preventScroll: true })
 }
 function closeSummary() {
+  summaryVoice.close()
   if (document.activeElement === $('summary-text')) $('summary-text').blur()
   editingSummaryRound = null
   $('summary-editor').hidden = true
@@ -488,6 +493,7 @@ function setPage(p) {
   $('mode-label').hidden = p !== 'read'
   $('gesture-help').hidden = !mode || p !== 'read'
   refreshHistory()
+  refreshJump()
   if (p === 'sketch' && !sketchWidget) mountSketch()
   localStorage.setItem(localKey('page'), p)
 }
@@ -527,6 +533,7 @@ function openEditor(id, rect, focusComment = false) {
   if (focusComment) focusDraftComment(id)
 }
 function closeEditor() {
+  commentVoice.close()
   if (document.activeElement === $('comment')) $('comment').blur()
   if (opened && drawingDrafts.has(opened)) flushDrawingDrafts(true)
   opened = null
@@ -590,6 +597,9 @@ function positionEditor() {
   editor.style.top = Math.max(8, Math.min(host.height - h - 8, y)) + 'px'
 }
 function describeAnchor(n) {
+  const loc = n.anchor?.locator
+  if (loc && loc.kind !== 'text')
+    return (loc.kind === 'section' ? '整节 · ' : '整项 · ' + loc.label + ' ') + loc.sample
   return n.anchor?.quote || (n.anchor ? '圈选的区域' : '草图')
 }
 function renderAnchor(n, reset = false) {
@@ -632,6 +642,7 @@ function renderEditor(recreate) {
   $('editor-status').textContent = label(n)
   if ($('comment').value !== n.text) $('comment').value = n.text || ''
   $('comment').readOnly = locked
+  commentVoice.lock(locked || busy)
   if ((locked || n.text) && !$('start-typing').hidden) showTypingEntry(false)
   $('photo-label').hidden = locked
   $('delete-note').hidden = locked
@@ -693,7 +704,7 @@ function renderEditor(recreate) {
   if (job?.result?.answer) renderMessageBody($('answer-text'), { text: job.result.answer })
   $('editor-done').textContent = q && !locked ? '提问' : '收起并保存'
   if (locked) $('editor-done').textContent = '收起'
-  $('editor-done').disabled = busy
+  $('editor-done').disabled = busy || (q && commentVoice.active)
   refreshHistory()
 }
 function hideRail() {
@@ -757,12 +768,14 @@ async function toPayload(n) {
   const after = a.affix?.after?.trim() || ''
   const repeated = !!quote && source.indexOf(quote) !== source.lastIndexOf(quote)
   const context =
-    a.reference === 'text' && quote && (quote.length <= 12 || repeated)
+    a.reference === 'text' && (!a.locator || a.locator.kind === 'text') && quote && (quote.length <= 12 || repeated)
       ? [before.slice(-45), '「' + quote.slice(0, 70) + '」', after.slice(0, 45)].filter(Boolean).join(' ')
       : ''
   return {
     id: n.id,
     messageId: a.messageId || '',
+    ...(a.locator ? { locator: a.locator } : {}),
+    ...(a.sourceRef ? { sourceRef: a.sourceRef } : {}),
     quote,
     ...(context && (before || after) ? { context, contextNeeded: true } : {}),
     text: n.text || '',
@@ -775,6 +788,7 @@ async function sendNotes(kind, batch, meta = {}) {
   busy = true
   refreshSend()
   $('editor-done').disabled = true
+  commentVoice.lock(true)
   $('confirm-review').disabled = true
   try {
     await syncDocs()
@@ -836,11 +850,32 @@ async function pollJobs() {
     if (opened && before !== JSON.stringify(related(note(opened) || {}))) renderEditor(true)
   }
 }
+// Preserve the reading anchor, including while drawing or editing. Offer
+// a jump only when there really is a newer message below the viewport.
+let unseen = null
+function refreshJump() {
+  const reader = $('reader')
+  if (unseen && page === 'read') {
+    const latest = reader.querySelector('.pd-message:last-child')
+    if (!latest || latest.getBoundingClientRect().top < reader.getBoundingClientRect().bottom - 28)
+      unseen = null
+  }
+  $('jump-latest').hidden = !unseen || page !== 'read' || conversation.hasGesture()
+}
+$('jump-latest').onclick = () => {
+  if (unseen) conversation.scrollToMessage(unseen)
+  unseen = null
+  refreshJump()
+}
 function present(data) {
+  const previous = messages.at(-1)?.id
   messages = data.messages || []
   const title = data.title || '当前 Codex 会话'
   $('thread-title').textContent = title
   conversation.setMessages(messages)
+  if (previous && previous !== messages.at(-1)?.id)
+    unseen = messages.some(m => m.id === previous) ? messages.at(-1)?.id : null
+  refreshJump()
   const list = $('outline')
   list.replaceChildren()
   const userMessages = messages.filter((m) => m.role === 'user')
@@ -897,7 +932,7 @@ function present(data) {
 async function history() {
   const res = await fetch('/api/history', {
     cache: 'no-store',
-    headers: historyTag ? { 'If-None-Match': historyTag } : {},
+    headers: historyTag ? { 'If-None-Match': historyTag, 'X-Desk-Delta': '1' } : {},
   })
   if (res.status === 304) return
   const data = await res.json()
@@ -906,6 +941,16 @@ async function history() {
     e.status = res.status
     throw e
   }
+  if (data.base) {
+    if (data.base !== historyTag || !Number.isInteger(data.keep) || data.keep < 0 || data.keep > messages.length) {
+      historyTag = ''
+      enqueue('history')
+      return
+    }
+    data.messages = messages.slice(0, data.keep).concat(data.messages)
+    delete data.base
+    delete data.keep
+  }
   const tag = res.headers.get('ETag')
   if (tag !== historyTag || !messages.length) {
     historyTag = tag
@@ -913,11 +958,27 @@ async function history() {
     write(localKey('history'), { tag, data }).catch(() => {})
   }
 }
-async function poll() {
-  if (polling || document.hidden) return
+const pendingUpdates = new Set()
+let stream = null, updateTimer
+function enqueue(topic) {
+  if (topic === 'ready') {
+    for (const key of ['history', 'jobs', 'docs']) pendingUpdates.add(key)
+  } else pendingUpdates.add(topic)
+  if (!polling && !updateTimer) updateTimer = setTimeout(drainUpdates, 55)
+}
+async function drainUpdates() {
+  clearTimeout(updateTimer)
+  updateTimer = null
+  if (polling || document.hidden || !pendingUpdates.size) return
+  const next = new Set(pendingUpdates)
+  pendingUpdates.clear()
   polling = true
   try {
-    await Promise.all([history(), pollJobs(), syncDocs()])
+    const work = []
+    if (next.has('history')) work.push(history().then(pollJobs))
+    else if (next.has('jobs')) work.push(pollJobs())
+    if (next.has('docs')) work.push(syncDocs())
+    await Promise.all(work)
     connection(true)
     $('gate').hidden = true
   } catch (e) {
@@ -929,6 +990,40 @@ async function poll() {
     }
   } finally {
     polling = false
+    if (pendingUpdates.size) updateTimer = setTimeout(drainUpdates, 55)
+  }
+}
+function resync() { enqueue('ready') }
+function watchdog(ms) {
+  clearInterval(pollTimer)
+  pollTimer = setInterval(resync, ms)
+}
+function pauseUpdates() {
+  clearInterval(pollTimer)
+  stream?.close()
+  stream = null
+}
+function connectUpdates() {
+  if (!thread || document.hidden || initial) return
+  pauseUpdates()
+  watchdog(4500)
+  resync()
+  if (!window.EventSource) return
+  const feed = stream = new EventSource('/api/events')
+  feed.onmessage = e => {
+    if (stream !== feed) return
+    if (e.data === 'ready') watchdog(30000)
+    enqueue(e.data)
+  }
+  feed.onerror = () => {
+    if (stream !== feed) return
+    watchdog(4500)
+    // EventSource retries interrupted streams. An unrecoverable HTTP
+    // response (e.g. old service during an update) closes it permanently.
+    if (feed.readyState === EventSource.CLOSED) {
+      stream = null
+      setTimeout(() => { if (!stream && !document.hidden) connectUpdates() }, 30000)
+    }
   }
 }
 async function start() {
@@ -966,8 +1061,7 @@ async function start() {
     initial = false
     setPage(localStorage.getItem(localKey('page')) === 'sketch' ? 'sketch' : 'read')
     setMode(false)
-    await poll()
-    pollTimer = setInterval(poll, 4500)
+    connectUpdates()
   } catch (e) {
     gate(e.message || '请扫描 Mac 上的配对二维码')
   }
@@ -1116,24 +1210,26 @@ function keepView() {
 $('reader').addEventListener(
   'scroll',
   () => {
+    if (unseen) refreshJump()
     clearTimeout(scrollTimer)
     scrollTimer = setTimeout(keepView, 170)
   },
   { passive: true },
 )
 window.addEventListener('pagehide', () => {
+  pauseUpdates()
   keepView()
   flushDrawingDrafts(true)
 })
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    pauseUpdates()
     keepView()
     flushDrawingDrafts(true)
-  } else if (thread) poll()
+  } else connectUpdates()
 })
-window.addEventListener('online', () => {
-  if (thread) poll()
-})
+window.addEventListener('online', connectUpdates)
+window.addEventListener('pageshow', e => { if (e.persisted) connectUpdates() })
 window.addEventListener('resize', positionEditor)
 $('editor').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {

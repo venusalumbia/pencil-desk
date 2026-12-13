@@ -14,6 +14,7 @@ const history = {
     { id: 'q', role: 'user', text: '查看这段材料。' },
     {
       id: 'r',
+      sourceVersion: 'a'.repeat(64),
       role: 'assistant',
       text: '## 对话正文\n\n先圈出 **重复定位**，再给附图写一条普通批注。',
       images: ['data:image/png;base64,' + png]
@@ -144,7 +145,7 @@ async function circle(page, box, placement) {
     assert.equal(await input.evaluate(el => document.activeElement === el), false)
     // A direct Pencil tap on a textarea may start handwriting assistance
     // without showing the keyboard. Require the same click path as Summary.
-    const entry = page.locator('#editor .editor-compose button')
+    const entry = page.locator('#editor #start-typing')
     assert.equal(await entry.isVisible(), true, 'first tap must land on a non-editable control')
     assert.equal(await input.isVisible(), false)
     const box = await entry.boundingBox()
@@ -300,6 +301,9 @@ test('shipping UI keeps questions separate from a drawing, image, and sketch bat
     assert.equal(submissions.length, 1)
     assert.equal(submissions[0].kind, 'question')
     assert.equal(submissions[0].notes[0].text, '这个词来自哪里？')
+    const exact = submissions[0].notes[0].sourceRef
+    assert.equal(exact.version,'a'.repeat(64))
+    assert.deepEqual(exact.ranges.map(r=>history.messages[1].text.slice(...r)),['重复定位'])
     await page.reload()
     await page.getByRole('button', { name: '打开批注 问 1', exact: true }).click()
     await page.waitForFunction((a) => document.querySelector('#answer-text').textContent.trim() === a, answer)
@@ -713,6 +717,219 @@ test('undo and redo unfinished marks and whole local drafts without touching sen
     assert.ok(await undo.isDisabled() && await redo.isDisabled())
     assert.deepEqual(errors,[])
   } finally {
+    await browser?.close()
+    server.close()
+  }
+})
+
+test('bilingual dictation edits drafts, isolates sessions and falls back to keyboard dictation', async () => {
+  const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine = process.env.TEST_BROWSER || 'chromium'
+  const { server, submissions, docs } = fixture()
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  const browser = await engines[engine].launch({
+    executablePath: engine === 'chromium' ? process.env.CHROME_BIN : undefined
+  })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true })
+    page.setDefaultTimeout(3500)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.addInitScript(() => {
+      window.sessions = []
+      // WebKit's prefixed interface, including events arriving after abort.
+      Object.defineProperty(window, 'SpeechRecognition', { value: undefined })
+      Object.defineProperty(window, 'webkitSpeechRecognition', { value: location.search ? undefined : class {
+        start() { sessions.push(this); this.onstart() }
+        stop() { this.stopped = true }
+        abort() { this.aborted = true }
+        say(...results) {
+          this.onresult?.({ resultIndex: 0, results: results.map(([transcript, isFinal]) =>
+            Object.assign([{ transcript }], { isFinal })) })
+        }
+      } })
+    })
+    const url = 'http://127.0.0.1:' + server.address().port + '/'
+    await page.goto(url)
+    await page.getByText('重复定位', { exact: true }).waitFor()
+    const editor = page.locator('#editor')
+    const mic = editor.locator('.voice-mic')
+    const text = page.locator('#comment')
+    await page.locator('#mode').click()
+    await circle(page, await page.locator('.pd-message-body strong').boundingBox(), 'touch-first')
+    assert.ok(await mic.isVisible())
+    await text.fill('请改这里。')
+    await text.evaluate(el => el.setSelectionRange(1, 4))
+    await mic.tap()
+    assert.equal(await page.evaluate(() => sessions[0].lang), 'zh-CN')
+    await page.evaluate(() => sessions[0].say(['调整', false]))
+    assert.equal(await text.inputValue(), '请改这里。')
+    assert.match(await editor.locator('.voice-status').innerText(), /调整/)
+    await screenshot(page, 'mic-active')
+    await page.evaluate(() => sessions[0].say(['调整布局', true], ['和', false]))
+    await mic.tap()
+    assert.equal(await page.evaluate(() => sessions[0].stopped), true)
+    await page.evaluate(() => {
+      sessions[0].say(['调整布局', true], ['和颜色', true])
+      sessions[0].onend()
+    })
+    assert.equal(await text.inputValue(), '请调整布局和颜色。')
+    await editor.locator('.voice-lang').selectOption('en-US')
+    await page.locator('#question-kind').click()
+    await mic.tap()
+    assert.ok(await page.locator('#editor-done').isDisabled())
+    await page.evaluate(() => sessions[1].say(['why', false]))
+    await page.locator('#fold').tap()
+    assert.equal(await page.evaluate(() => sessions[1].aborted), true)
+    await page.locator('#round-summary').tap()
+    const summary = page.locator('#summary-text')
+    const speak = page.locator('#summary-editor .voice-mic')
+    await speak.tap()
+    assert.equal(await page.evaluate(() => sessions[2].lang), 'en-US')
+    await page.evaluate(() => {
+      sessions[1].say(['unrelated', true])
+      sessions[2].say(['Review', true])
+      sessions[2].say(['Review', true], ['layout', true])
+      sessions[2].onend()
+    })
+    assert.equal(await summary.inputValue(), 'Review layout')
+    await speak.tap()
+    await page.evaluate(() => sessions[3].onerror({error:'not-allowed'}))
+    assert.match(await page.locator('#summary-editor .voice-status').innerText(), /权限|允许/)
+    assert.equal(await summary.inputValue(), 'Review layout')
+    await speak.tap()
+    await page.evaluate(() => sessions.at(-1).say(['x'.repeat(6001), true]))
+    assert.match(await page.locator('#summary-editor .voice-status').innerText(), /字数/)
+    assert.equal(await summary.inputValue(), 'Review layout')
+    await page.locator('#close-summary').tap()
+    await page.getByRole('button', { name: '打开批注 问 1', exact: true }).tap()
+    assert.equal(await text.inputValue(), '请调整布局和颜色 why。')
+    await page.locator('#editor-done').tap()
+    await page.locator('#answer-area').waitFor()
+    assert.ok(await mic.isHidden())
+    assert.equal(submissions.length, 1)
+    assert.equal(submissions[0].notes[0].text, '请调整布局和颜色 why。')
+    assert.equal(docs.get('summary-round-1').value.text, 'Review layout')
+    await page.goto(url+'?fallback')
+    await page.getByText('重复定位', { exact: true }).waitFor()
+    await page.locator('#round-summary').tap()
+    await speak.tap()
+    assert.equal(await summary.evaluate(el => document.activeElement === el), true)
+    assert.match(await page.locator('#summary-editor .voice-status').innerText(), /键盘/)
+    assert.equal(await page.evaluate(() => sessions.length), 0)
+    await page.locator('#close-summary').tap()
+    // A LAN HTTP origin must not attempt direct recording, even if the
+    // browser exposes the constructor. Route only this test host to the fixture.
+    await page.route('http://desk.test/**', async route => {
+      const target = new URL(route.request().url())
+      const response = await route.fetch({ url: url.slice(0,-1) + target.pathname + target.search })
+      await route.fulfill({ response })
+    })
+    await page.goto('http://desk.test/')
+    assert.equal(await page.evaluate(() => isSecureContext), false)
+    await page.getByText('重复定位', { exact: true }).waitFor()
+    await page.locator('#mode').tap()
+    await circle(page, await page.locator('.pd-message-body strong').boundingBox())
+    await mic.tap()
+    assert.equal(await text.evaluate(el => document.activeElement === el), true)
+    assert.ok(await editor.locator('.voice-lang').isHidden())
+    assert.equal(await page.evaluate(() => sessions.length), 0)
+    await screenshot(page, 'mic-keyboard')
+    await page.keyboard.insertText('改用英文标题 English title')
+    await page.locator('#fold').tap()
+    await page.locator('.draft-group button').tap()
+    assert.equal(await text.inputValue(), '改用英文标题 English title')
+    assert.deepEqual(errors, [])
+  } finally {
+    await browser.close()
+    server.close()
+  }
+})
+
+test('list markers, literal numbering and headings target structures; SSE appends during editing', async () => {
+  const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine = process.env.TEST_BROWSER || 'chromium'
+  const {server,submissions} = fixture()
+  const original = history.messages[1].text
+  history.messages[1].text = '## 优化计划\n\n1. 输入\n2. **特征提取**\n   - 子步骤\n3. 训练\n\n① 读取\n② **清洗数据**\n③ 保存'
+  await new Promise(done => server.listen(0,'127.0.0.1',done))
+  let browser
+  try {
+    browser = await engines[engine].launch({executablePath: engine === 'chromium' ? process.env.CHROME_BIN : undefined})
+    const page = await browser.newPage({viewport:{width:1024,height:768},hasTouch:true,isMobile:true})
+    page.setDefaultTimeout(3500)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.addInitScript(() => {
+      window.EventSource = class {
+        constructor(url) { window.feed = this; this.url = url; setTimeout(() => this.onopen?.(), 0) }
+        close() { this.closed = true }
+      }
+    })
+    await page.goto('http://127.0.0.1:'+server.address().port)
+    await page.getByText('优化计划',{exact:true}).waitFor()
+    await page.locator('#mode').click()
+    const marker = page.locator('ol > li > .pd-marker').nth(1)
+    assert.equal(await marker.count(),1)
+    await circle(page,await marker.boundingBox())
+    assert.match(await page.locator('#quote').innerText(),/整项.*特征提取/)
+    await page.locator('#comment').fill('换一个')
+    assert.equal(await page.evaluate(() => feed.url),'/api/events')
+    await page.route('**/api/history', route => route.fulfill({json:{title:'测试',base:'"fixture1"',keep:2,
+      messages:[{id:'new',role:'assistant',text:'推送新增内容'}]},headers:{ETag:'"fixture2"'}}))
+    await page.evaluate(() => feed.onmessage({data:'history'}))
+    await page.getByText('推送新增内容',{exact:true}).waitFor({timeout:2000})
+    assert.equal(await page.locator('#comment').inputValue(),'换一个')
+    assert.equal(await page.locator('ol > li').count(),3)
+    await page.locator('#fold').tap()
+    await circle(page,await page.locator('.pd-message-body h2').evaluate(el => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return range.getBoundingClientRect().toJSON()
+    }))
+    assert.match(await page.locator('#quote').innerText(),/整节.*优化计划/)
+    await page.locator('#fold').tap()
+    const literal = await page.locator('.pd-message-body p').filter({hasText:'清洗数据'}).evaluate(el => {
+      const node = [...el.childNodes].find(x => x.textContent.includes('②'))
+      const r = document.createRange()
+      r.setStart(node,0);r.setEnd(node,1)
+      return r.getBoundingClientRect().toJSON()
+    })
+    await circle(page,literal)
+    assert.match(await page.locator('#quote').innerText(),/整项.*清洗数据/)
+    await page.locator('#fold').tap()
+    await page.locator('#mode').click()
+    await page.locator('#send-main').click()
+    await page.locator('#confirm-review').click()
+    await page.waitForFunction(() => !document.querySelector('#review').open)
+    const notes = submissions[0].notes
+    assert.deepEqual(notes.map(n=>n.locator.kind),['item','section','item'])
+    assert.deepEqual(notes.map(n=>n.sourceRef.ranges.map(r=>history.messages[1].text.slice(...r))),[
+      ['2. **特征提取**\n   - 子步骤'], [history.messages[1].text], ['② **清洗数据**']
+    ])
+    assert.equal(notes[0].locator.label,'2.')
+    assert.equal(notes[0].locator.heading,'优化计划')
+    assert.equal(notes[0].images.length,0)
+    assert.ok(notes.every(n=>n.messageId==='r' && !n.context))
+    await page.unroute('**/api/history')
+    await page.route('**/api/history', route => route.fulfill({json:{title:'回到前台',
+      messages:[...history.messages,{id:'new',role:'assistant',text:'推送新增内容'},{id:'long',role:'user',text:'中间消息\n'.repeat(50)},{id:'reconnected',role:'assistant',text:'重连成功'}]},headers:{ETag:'"fresh"'}}))
+    await page.evaluate(() => {
+      const old = window.feed
+      window.dispatchEvent(new Event('online'))
+      if (!old.closed || old === window.feed) throw Error('old stream still active')
+      window.feed.onmessage({data:'ready'})
+    })
+    await page.getByText('重连成功',{exact:true}).waitFor({timeout:2000})
+    assert.equal(await page.getByText('推送新增内容',{exact:true}).count(),1)
+    const jump = page.locator('#jump-latest')
+    assert.ok(await jump.isVisible())
+    await jump.tap()
+    assert.ok(await jump.isHidden())
+    await fits(page, '[data-message-id="reconnected"]')
+    assert.deepEqual(errors,[])
+  } finally {
+    history.messages[1].text = original
     await browser?.close()
     server.close()
   }
