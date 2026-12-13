@@ -51,3 +51,9 @@ test('a widely spaced equation must not silently become a rejection',()=>{
   const spaced=[stroke([-39,0],[-32,19]), ...cross, stroke([55,0],[62,20])]
   assert.ok(!kinds(spaced).includes('reject'))
 })
+
+test('partially erased marks are reviewed as pictures instead of untouched shortcut symbols',()=>{
+  const cut={cuts:[{size:12,points:[{x:0,y:0}]}]}
+  assert.deepEqual(kinds([{...check,stroke:cut}]),['image'])
+  assert.deepEqual(kinds([{...cross[0],stroke:cut},cross[1]]),['image'])
+})

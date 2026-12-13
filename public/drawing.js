@@ -215,6 +215,60 @@ function element(tag, cls, text) {
   return node
 }
 
+// Shared controls for the sketch canvas and the free annotation layer.
+// The caller owns the selected tool, panel placement and persistence.
+export function renderToolSettings(panel, id, values, onChange, palette = inkColors) {
+  panel.replaceChildren()
+  function row(title) {
+    const el = element('div', 'dw-setting')
+    el.append(element('span', 'dw-label', title))
+    panel.append(el)
+    return el
+  }
+  function choice(parent, kind, label, key, value) {
+    const button = element('button', kind, label)
+    button.type = 'button'
+    button.setAttribute('aria-pressed', String(values[key] === value))
+    button.onclick = () => {
+      values[key] = value
+      for (const other of parent.querySelectorAll('button'))
+        other.setAttribute('aria-pressed', String(other === button))
+      onChange(values)
+    }
+    parent.append(button)
+    return button
+  }
+  const isPen = id === 'pen'
+  if (isPen) {
+    const colors = row('墨色')
+    for (const [name, hex] of palette) {
+      const b = choice(colors, 'dw-swatch', '', 'color', hex)
+      b.style.setProperty('--swatch', hex)
+      b.setAttribute('aria-label', name)
+      b.title = name
+    }
+  } else {
+    const modes = row('擦除方式')
+    choice(modes, 'dw-option', '局部擦除', 'eraseMode', 'partial')
+    choice(modes, 'dw-option', '整条擦除', 'eraseMode', 'whole')
+  }
+  const caption = isPen ? '笔尖粗细' : '橡皮大小'
+  const key = isPen ? 'width' : 'eraserWidth'
+  const range = element('input', 'dw-range')
+  range.type = 'range'
+  range.setAttribute('aria-label', caption)
+  range.min = isPen ? 1 : 8
+  range.max = isPen ? 20 : 110
+  range.value = values[key]
+  const size = element('output', 'dw-size', range.value)
+  range.oninput = () => {
+    values[key] = Number(range.value)
+    size.value = range.value
+    onChange(values)
+  }
+  row(caption).append(range, size)
+}
+
 export function createDrawing(container, {value, onChange, guardNativeTouch = true} = {}) {
   let state = snapshot(stateOf(value))
   let view = state.area || PAGE
@@ -438,58 +492,17 @@ export function createDrawing(container, {value, onChange, guardNativeTouch = tr
     else if (state.strokes.length) change({...state, strokes: state.strokes.slice(0, -1)}, false)
   }
 
-  function choice(label, pressed, action, className) {
-    const b = element('button', className || '', label)
-    b.type = 'button'
-    b.setAttribute('aria-pressed', String(pressed))
-    b.onclick = () => {
-      action()
-      showPanel(openPanel)
-      // The settings panel is rebuilt to reflect the selection. Keep keyboard focus on it.
-      panel.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})
-    }
-    return b
-  }
-  function settingRow(title) {
-    const row = element('div', 'dw-setting')
-    row.append(element('span', 'dw-label', title))
-    panel.append(row)
-    return row
-  }
   function showPanel(id) {
     openPanel = id
     panel.hidden = false
-    panel.replaceChildren()
-    const range = element('input', 'dw-range')
-    range.type = 'range'
-    const isPen = id === 'pen'
-    const caption = isPen ? '笔尖粗细' : '橡皮大小'
-    range.setAttribute('aria-label', caption)
-    range.min = isPen ? 1 : 8
-    range.max = isPen ? 20 : 110
-    range.value = isPen ? width : eraserWidth
-    const size = element('output', 'dw-size', range.value)
-    range.oninput = () => {
-      if (isPen) width = Number(range.value)
-      else eraserWidth = Number(range.value)
-      size.value = range.value
+    renderToolSettings(panel, id, {color, width, eraserWidth, eraseMode}, values => {
+      color = values.color
+      width = values.width
+      eraserWidth = values.eraserWidth
+      eraseMode = values.eraseMode
       if (keyboardVisible) updateCursor(keyboardPoint, true)
-    }
-    if (isPen) {
-      const row = settingRow('墨色')
-      for (const [name, hex] of inkColors) {
-        const b = choice('', color === hex, () => { color = hex }, 'dw-swatch')
-        b.style.setProperty('--swatch', hex)
-        b.setAttribute('aria-label', name)
-        b.title = name
-        row.append(b)
-      }
-    } else {
-      const row = settingRow('擦除方式')
-      for (const [key, name] of [['partial', '局部擦除'], ['whole', '整条擦除']])
-        row.append(choice(name, eraseMode === key, () => { eraseMode = key }, 'dw-option'))
-    }
-    settingRow(caption).append(range, size)
+      syncTools()
+    })
     syncTools()
   }
   function select(id, allowPanel = true) {

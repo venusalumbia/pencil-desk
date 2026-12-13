@@ -108,9 +108,12 @@
         <button class="primary" id="create-note" disabled>创建批注<span id="mark-count" hidden></span></button>
       </section>
       <section id="free-dock" hidden aria-label="自由标画工具">
+        <div class="dw free-popover">
+          <div id="free-settings" class="dw-panel" role="group" hidden></div>
+        </div>
         <div class="navtabs">
-          <button id="free-pen" aria-pressed="true">画笔</button>
-          <button id="free-eraser" aria-pressed="false">橡皮</button>
+          <button id="free-pen" aria-pressed="true" aria-controls="free-settings" aria-expanded="false">画笔</button>
+          <button id="free-eraser" aria-pressed="false" aria-controls="free-settings" aria-expanded="false">橡皮</button>
         </div>
         <div class="free-colors">
           <button data-color="#ad5b38" aria-label="砖红色" aria-pressed="true"></button>

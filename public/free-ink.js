@@ -97,7 +97,8 @@ export function groupInk(strokes) {
     const [a,b]=strokes
     const size=Math.max(box.width,box.height)
     let point, intent='image'
-    if (Math.min(box.width,box.height)>=10 && size<=112) {
+    // A partly erased check or cross no longer has its original meaning.
+    if (!strokes.some(s=>s.stroke?.cuts?.length) && Math.min(box.width,box.height)>=10 && size<=112) {
       if (strokes.length===1 && (point=check(a.points))) intent='accept'
       if (strokes.length===2 && (point=cross(a.points,b.points))) intent='reject'
     }

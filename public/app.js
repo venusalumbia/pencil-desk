@@ -1,3 +1,4 @@
+import { setupFreeTools } from './free-tools.js'
 import { reviewFree, freePayload } from './free-review.js'
 import { createVoice } from './voice.js'
 import { createConversation, renderMessageBody } from './conversation.js'
@@ -51,9 +52,8 @@ function writeFree(n,strokes) {
 }
 function changeFree(stroke,eraser) {
   const n=freeDraft() || {id:uuid(),created:Date.now(),type:'note',kind:'free',strokes:[]}
-  const removed=eraser && new Set(conversation.erase(n.strokes,eraser))
-  if (removed && !removed.size) return
-  const after=stroke ? [...n.strokes,stroke] : n.strokes.filter(s=>!removed.has(s))
+  const after=stroke ? [...n.strokes,stroke] : conversation.erase(n.strokes,eraser)
+  if (after===n.strokes) return
   freeUndo.push({n,after})
   if (freeUndo.length>200) freeUndo.shift()
   freeRedo.length=0
@@ -1190,23 +1190,7 @@ $('read-tab').onclick = () => setPage('read')
 $('sketch-tab').onclick = () => setPage('sketch')
 const lineHint = $('line-hint')
 lineHint.onanimationend = () => { lineHint.hidden = true }
-function chooseFree(erase) {
-  conversation.setTool(erase?'eraser':'free')
-  $('free-eraser').setAttribute('aria-pressed',String(erase))
-  $('free-pen').setAttribute('aria-pressed',String(!erase))
-  $('free-guide').textContent=erase?'擦除本轮碰到的整笔':'直接书写，结束后一起发送'
-}
-$('free-pen').onclick=()=>chooseFree(false)
-$('free-eraser').onclick=()=>chooseFree(true)
-const colors=$('free-dock').querySelectorAll('[data-color]')
-for (const button of colors) {
-  button.style.setProperty('--ink-color',button.dataset.color)
-  button.onclick=()=>{
-    chooseFree(false)
-    conversation.setFreeColor(button.dataset.color)
-    for (const el of colors) el.setAttribute('aria-pressed',String(el===button))
-  }
-}
+const freeTools = setupFreeTools($('free-dock'), conversation)
 conversation.setTool('auto')
 for (const button of $('mark-tools').querySelectorAll('button')) {
   button.onclick = () => {
@@ -1214,8 +1198,11 @@ for (const button of $('mark-tools').querySelectorAll('button')) {
     freeMode=button.dataset.tool==='free'
     if (freeMode) {
       closeEditor()
-      chooseFree(false)
-    } else conversation.setTool(button.dataset.tool)
+      freeTools.choose('pen')
+    } else {
+      freeTools.close()
+      conversation.setTool(button.dataset.tool)
+    }
     refreshHistory()
     lineHint.hidden = button.dataset.tool !== 'line'
     if (!lineHint.hidden) {

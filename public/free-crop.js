@@ -1,3 +1,4 @@
+import { paintFreeStroke } from './free-paint.js'
 // Draw only the text and images intersecting an ink region. Measuring
 // rendered ranges avoids cloning an entire long conversation per crop.
 function intersects(a,b) {
@@ -78,15 +79,26 @@ export function renderRegion(items,group) {
     drawText(ctx,body,area,connector)
     ctx.globalAlpha=1
   }
-  ctx.lineWidth=2
-  ctx.lineCap='round'
-  ctx.lineJoin='round'
-  for (const {points,stroke} of strokes) {
-    ctx.strokeStyle=stroke.color
-    ctx.beginPath()
-    ctx.moveTo(points[0].x,points[0].y)
-    for (const p of points) ctx.lineTo(p.x,p.y)
-    ctx.stroke()
+  let isolated
+  for (const line of strokes) {
+    if (!line.stroke.cuts?.length) {
+      paintFreeStroke(ctx,line)
+      continue
+    }
+    if (!isolated) {
+      const tmp=document.createElement('canvas')
+      tmp.width=canvas.width
+      tmp.height=canvas.height
+      isolated=tmp.getContext('2d')
+    }
+    isolated.resetTransform()
+    isolated.clearRect(0,0,canvas.width,canvas.height)
+    isolated.setTransform(ctx.getTransform())
+    paintFreeStroke(isolated,line)
+    ctx.save()
+    ctx.resetTransform()
+    ctx.drawImage(isolated.canvas,0,0)
+    ctx.restore()
   }
   return canvas.toDataURL('image/png')
 }

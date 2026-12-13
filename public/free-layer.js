@@ -1,3 +1,4 @@
+import { cutStroke, thickness } from './free-paint.js'
 import { boxOf, groupInk, touchesInk } from './free-ink.js'
 import { locateSource } from './source-map.js'
 
@@ -62,13 +63,25 @@ export function projectStrokes(items,strokes) {
 }
 
 export function erased(items,strokes,eraser) {
-  const box=boxOf(eraser)
-  return projectStrokes(items,strokes).filter(line=>{
-    if (!line) return false
-    const r=boxOf(line.points)
-    return !(r.right<box.left-10 || r.left>box.right+10 || r.bottom<box.top-10 || r.top>box.bottom+10)
-      && touchesInk(line.points,eraser,10)
-  }).map(line=>line.stroke)
+  const box=boxOf(eraser.points)
+  const next=[]
+  let changed=false
+  for (const [i,line] of projectStrokes(items,strokes).entries()) {
+    const original=strokes[i]
+    let stroke=original
+    if (line) {
+      const r=boxOf(line.points)
+      const radius=(eraser.size+thickness(original))/2
+      if (r.right>=box.left-radius && r.left<=box.right+radius &&
+          r.bottom>=box.top-radius && r.top<=box.bottom+radius &&
+          touchesInk(line.points,eraser.points,radius)) {
+        stroke=cutStroke(line,r,eraser)
+      }
+    }
+    if (stroke!==original) changed=true
+    if (stroke) next.push(stroke)
+  }
+  return changed ? next : strokes
 }
 
 function runs(body) {

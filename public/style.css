@@ -959,3 +959,20 @@ dialog footer {
 .free-crop { display:block; max-height:290px; max-width:100%; object-fit:contain; background:white; border-radius:6px }
 .free-review .crop-wrap { width:100%; overflow:auto }
 @media(max-width:850px) { #workbench:has(#free-dock:not([hidden])) .pd-thread { padding-bottom:150px } }
+
+#free-dock .free-popover {
+  position:absolute; left:0; bottom:calc(100% + 10px);
+  width:min(318px, calc(100vw - 32px)); z-index:1;
+}
+#free-settings {
+  position:relative; inset:auto; max-width:100%; gap:12px;
+  max-height:45dvh; overflow:auto;
+}
+#free-settings .dw-range { height:32px }
+#free-settings .dw-option { min-height:36px; font-size:13px }
+#free-settings .dw-swatch { width:32px; height:32px }
+#free-dock .navtabs button[aria-expanded=true] { background:var(--green); color:white }
+#free-pen::before {
+  content:''; display:inline-block; width:9px; height:9px; border-radius:50%;
+  background:var(--free-color); margin-right:5px; box-shadow:0 0 0 1px #ffffff99;
+}

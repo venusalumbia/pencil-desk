@@ -1,3 +1,4 @@
+import { thickness } from './free-paint.js'
 import { renderRegion } from './free-crop.js'
 import { recordStroke, projectStrokes, inspectInk, erased } from './free-layer.js'
 import { pinLayout, combinePictures } from './mark-group.js'
@@ -689,7 +690,9 @@ export function createConversation(
   let pencilContact = null
   let hasGesture = false
   let tool = null, highlighted = null
-  let freeStrokes = [], freeDirty = true, freeColor = INK, drawnCount = 0
+  let freeStrokes = [], freeDirty = true, drawnCount = 0
+  let freeStyle = {color:INK, width:2, eraserWidth:20, eraseMode:'whole'}
+  let maskId = 0
   const isFree = value => value === 'free' || value === 'eraser'
   const marks = []
   let previousCount = 0, marksDirty = true
@@ -795,7 +798,20 @@ export function createConversation(
       // entire layer only after a geometry change, undo or erasure.
       for (const line of projectStrokes(items, freeStrokes.slice(drawnCount))) {
         if (!line) continue
-        layer.append(svgPath(visiblePath(line.points), {class:'pd-free-stroke', stroke:line.stroke.color}))
+        const {points,stroke}=line
+        const attrs={class:'pd-free-stroke',stroke:stroke.color,'stroke-width':thickness(stroke)}
+        if (stroke.cuts?.length) {
+          const id='free-cut-'+(++maskId)
+          const mask=svg('mask',{id,maskUnits:'userSpaceOnUse',x:0,y:0,width:'100%',height:'100%'})
+          mask.append(svg('rect',{width:'100%',height:'100%',fill:'white',stroke:'none'}))
+          for (const cut of stroke.cuts) {
+            const path=cut.points.map(p=>({x:p.x+points[0].x,y:p.y+points[0].y}))
+            mask.append(svgPath(visiblePath(path),{stroke:'black','stroke-width':cut.size,fill:'none'}))
+          }
+          layer.append(mask)
+          attrs.mask='url(#'+id+')'
+        }
+        layer.append(svgPath(visiblePath(points),attrs))
       }
       if (!drawnCount) freeInk.replaceChildren(layer)
       else freeInk.append(layer)
@@ -817,8 +833,8 @@ export function createConversation(
     const preview = document.createDocumentFragment()
     if (pending) previewSelection(pending, preview)
     if (active?.points?.length) {
-      const attrs = active.tool === 'eraser' ? {stroke:'#80998d','stroke-width':20,opacity:.4} :
-        active.tool === 'free' ? {stroke:active.color} : {class:'pd-preview'}
+      const attrs = active.tool === 'eraser' ? {stroke:'#80998d','stroke-width':active.style.eraserWidth,opacity:.4} :
+        active.tool === 'free' ? {stroke:active.style.color,'stroke-width':active.style.width} : {class:'pd-preview'}
       preview.append(svgPath(visiblePath(active.points), attrs))
     }
     liveInk.replaceChildren(preview)
@@ -1162,7 +1178,7 @@ export function createConversation(
     pencilContact = null
     finger = fingerPlacement = null
     stopMomentum()
-    active = { id, pointerType, started, tool, color:freeColor, points: [eventPoint(point)] }
+    active = { id, pointerType, started, tool, style:freeStyle, points: [eventPoint(point)] }
     schedule()
     return true
   }
@@ -1251,7 +1267,7 @@ export function createConversation(
     if (!interrupted) addPoint(end)
     const id = active.id
     const pts = active.points
-    const strokeTool = active.tool, color = active.color
+    const strokeTool = active.tool, style = active.style
     active = null
     if (id != null && thread.hasPointerCapture?.(id)) thread.releasePointerCapture(id)
     if (pending) {
@@ -1262,9 +1278,9 @@ export function createConversation(
       return finish(pending, pts)
     }
     if (isFree(strokeTool)) {
-      if (strokeTool==='eraser') onFree(null, pts)
+      if (strokeTool==='eraser') onFree(null,{points:pts,size:style.eraserWidth,mode:style.eraseMode})
       else {
-        const stroke = recordStroke(items,pts,{color})
+        const stroke = recordStroke(items,pts,{color:style.color,penSize:style.width})
         if (stroke) onFree(stroke)
       }
       schedule()
@@ -1439,14 +1455,14 @@ export function createConversation(
     count: () => marks.length,
     drawing: () => !!active,
     setTool(value) { tool = value; schedule() },
-    setFreeColor(value) { freeColor = value },
+    setFreeStyle(values) { freeStyle = {...values} },
     setFreeStrokes(strokes) {
       if (strokes.length<drawnCount || freeStrokes.some((s,i)=>i<drawnCount && s!==strokes[i])) drawnCount=0
       freeStrokes = strokes
       freeDirty = true
       schedule()
     },
-    erase(strokes,points) { return erased(items,strokes,points) },
+    erase(strokes,eraser) { return erased(items,strokes,eraser) },
     inspectFree(strokes) {
       return inspectInk(items,strokes).map(group=>{
         const {targets,intent}=group
