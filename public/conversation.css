@@ -246,3 +246,11 @@
   pointer-events: none;
 }
 .pd-marker::before { content: attr(data-label); }
+.pd-main-pin {
+  height:32px; min-width:32px; color:white; border-color:#a74e2a; background:#ae5431;
+  font-size:15px; border-radius:9px; box-shadow:0 2px 5px #52240d20; white-space:nowrap
+}
+.pd-main-pin.pd-question { background:#2463b5; color:white }
+.pd-mini-pin { height:19px; min-width:19px; padding:0 4px; border-radius:18px; background:#fffaf2; font-size:11px; white-space:nowrap }
+.pd-mini-pin::after { inset:-5px }
+.pd-highlight [data-note-ink] { stroke-width:3; filter:drop-shadow(0 0 3px #e09b4970) }

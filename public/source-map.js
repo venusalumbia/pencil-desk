@@ -124,6 +124,14 @@ export function locateSource(body, hit, target, version) {
       ranges.push([start,end])
     }
   }
+  if (target?.locator.kind === 'lines' && ranges.length) {
+    // Wrapped lines may begin halfway through a paragraph. Only include
+    // a list marker if the first selected word starts that list item.
+    let start = ranges[0][0]
+    const line = raw.lastIndexOf('\n',start-1)+1
+    if (/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*$/.test(raw.slice(line,start))) start=line
+    ranges.splice(0,ranges.length,[start,ranges.at(-1)[1]])
+  }
   if (!ranges.length || ranges.length > 128) return
   // Marked normalizes CRLF. Store offsets against the unmodified message.
   if (raw.length !== source.length) {

@@ -39,10 +39,15 @@ function refreshHistory() {
   const latest = latestCreation()
   const eligible = mode && page === 'read' && !busy
   const current = latest && latest.id === opened
+  const count = conversation.count()
+  $('mark-dock').hidden = !mode || page !== 'read'
+  $('mark-count').hidden = !count
+  $('mark-count').textContent = count+' 笔'
+  $('create-note').disabled = !eligible || !count || conversation.drawing()
   $('undo-open').hidden = !eligible || drawing || !current
   $('undo-annotation').disabled = !eligible || !(drawing || (latest && (!opened || current)))
   $('undo-annotation').title = drawing ? '撤回当前圈画' : '撤回最近创建的批注'
-  $('redo-annotation').disabled = !eligible || drawing || !redoStack.length
+  $('redo-annotation').disabled = !eligible || conversation.drawing() || !redoStack.length
 }
 function undoAnnotation() {
   if (!mode || busy || page !== 'read') return
@@ -61,7 +66,7 @@ function undoAnnotation() {
   renderNotes()
 }
 function redoAnnotation() {
-  if (!mode || busy || page !== 'read' || conversation.hasGesture()) return
+  if (!mode || busy || page !== 'read' || conversation.drawing()) return
   const entry = redoStack.pop()
   if (!entry) return
   if (entry.selection) {
@@ -302,8 +307,10 @@ const conversation = createConversation($('reader'), {
     createdHere.push(n.id)
     save(n.id, n)
     renderNotes()
-    openEditor(n.id, rect)
-    if (matchMedia('(any-pointer: coarse)').matches) showTypingEntry(true)
+    if ($('auto-expand').checked) {
+      openEditor(n.id, rect)
+      if (matchMedia('(any-pointer: coarse)').matches) showTypingEntry(true)
+    }
     if (capture) {
       const task = capture.then((imageFields) => {
         anchorImages.delete(n.id)
@@ -314,7 +321,7 @@ const conversation = createConversation($('reader'), {
         if (imageFields.imageUnavailable) toast('当前区域未能生成截图，可在批注中添加参考图片')
       })
       anchorImages.set(n.id, task)
-      renderAnchor(n)
+      if (opened === n.id) renderAnchor(n)
     }
     return () => focusDraftComment(n.id)
   },
@@ -523,6 +530,7 @@ function openEditor(id, rect, focusComment = false) {
   closeEditor()
   closeSummary()
   opened = id
+  conversation.highlight(id)
   editRect = rect
   inkShown = !!hasDrawing(n.drawing)
   full = false
@@ -537,6 +545,7 @@ function closeEditor() {
   if (document.activeElement === $('comment')) $('comment').blur()
   if (opened && drawingDrafts.has(opened)) flushDrawingDrafts(true)
   opened = null
+  conversation.highlight(null)
   inkWidget?.destroy()
   inkWidget = null
   $('editor').hidden = true
@@ -597,7 +606,12 @@ function positionEditor() {
   editor.style.top = Math.max(8, Math.min(host.height - h - 8, y)) + 'px'
 }
 function describeAnchor(n) {
+  if (n.anchor?.more) {
+    const parts=[{...n.anchor,more:null},...n.anchor.more]
+    return parts.length+' 笔 · '+parts.map(a=>describeAnchor({anchor:a}).slice(0,42)).join(' ／ ')
+  }
   const loc = n.anchor?.locator
+  if (loc?.kind==='lines') return loc.label+' · '+loc.sample
   if (loc && loc.kind !== 'text')
     return (loc.kind === 'section' ? '整节 · ' : '整项 · ' + loc.label + ' ') + loc.sample
   return n.anchor?.quote || (n.anchor ? '圈选的区域' : '草图')
@@ -776,6 +790,8 @@ async function toPayload(n) {
     messageId: a.messageId || '',
     ...(a.locator ? { locator: a.locator } : {}),
     ...(a.sourceRef ? { sourceRef: a.sourceRef } : {}),
+    ...(a.more ? { targets:[a,...a.more].map(({messageId,sourceRef,locator,quote}) =>
+      ({messageId,sourceRef,locator,quote})) } : {}),
     quote,
     ...(context && (before || after) ? { context, contextNeeded: true } : {}),
     text: n.text || '',
@@ -1048,6 +1064,7 @@ async function start() {
       live = { threadId: old }
     }
     thread = live.threadId
+    $('auto-expand').checked = localStorage.getItem('pencil.autoExpand') !== 'off'
     prefix = 'doc:' + thread + ':'
     localStorage.setItem('pencil.lastThread', thread)
     for (const [id, r] of await entries(prefix)) docs.set(id, r)
@@ -1096,7 +1113,17 @@ function resizeImage(file) {
 }
 $('read-tab').onclick = () => setPage('read')
 $('sketch-tab').onclick = () => setPage('sketch')
+conversation.setTool('auto')
+for (const button of $('mark-tools').querySelectorAll('button')) {
+  button.onclick = () => {
+    conversation.setTool(button.dataset.tool)
+    for (const tool of $('mark-tools').children) tool.setAttribute('aria-pressed',String(tool===button))
+  }
+}
+$('auto-expand').onchange = () => localStorage.setItem('pencil.autoExpand',$('auto-expand').checked?'on':'off')
+$('create-note').onclick = () => conversation.createNote()
 $('mode').onclick = () => {
+  if (mode && conversation.hasGesture()) return toast('还有未创建的笔迹，请先创建批注或撤回')
   setMode(!mode)
   if (!mode) closeEditor()
 }
@@ -1174,6 +1201,7 @@ $('delete-note').onclick = () => {
   }
 }
 $('attach-sketch').onclick = () => {
+  if (conversation.hasGesture()) return toast('请先回到对话，创建批注或撤回未完成的笔迹')
   const drawing = sketchWidget?.value()
   if (!hasDrawing(drawing)) {
     toast('请先画一笔或选择背景图片')

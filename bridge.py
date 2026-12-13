@@ -439,13 +439,19 @@ def _build_input(notes, question, *, summary='', round=None, messages=(), indexe
             fields = [] if question else [f'批注 {label}']
             quote = note.get('quote','').strip()
             if indexed and label in indexed:
-                scope = {'item':'整项','section':'整节'}.get((note.get('locator') or {}).get('kind'),'')
+                scope = '多处' if note.get('targets') else {'item':'整项','section':'整节','lines':'多行'}.get((note.get('locator') or {}).get('kind'),'')
                 prefix = '' if question else f'{label} '
                 excerpt = indexed[label]
                 limit = 380 if question else 72
                 if len(excerpt) > limit:
                     excerpt = excerpt[:limit-1]+'…'
                 fields = [f'{prefix}{scope}「{excerpt}」']
+                context = ''
+            elif note.get('targets'):
+                quotes_for_group = dict.fromkeys(p.get('quote','').strip() for p in note['targets'])
+                preview = ' / '.join(filter(None,quotes_for_group))
+                if preview:
+                    fields.append('多处原文：「'+_short_quote(preview)+'」')
                 context = ''
             else:
                 ref = '' if 'sourceRef' in note else _reference(note, sources.get(note.get('messageId')))
@@ -667,28 +673,55 @@ class Bridge:
         labels = [n.get('index', i) for i,n in enumerate(notes,1)]
         if all(type(k) is int and 1 <= k <= 999999 for k in labels) and len(set(labels)) == len(labels):
             for label,n in zip(labels,notes):
-                m = sources.get(n.get('messageId'))
-                if not m or 'sourceRef' not in n:
-                    continue
-                try:
-                    excerpt = read_note.extract(m['text'], n['sourceRef'], separator='')
-                except ValueError:
-                    continue
-                quote = n.get('quote','').strip()
-                kind = (n.get('locator') or {}).get('kind','text')
-                if not quote or not excerpt.strip():
-                    continue
-                if kind == 'text':
-                    if ''.join(excerpt.split()) != ''.join(quote.split()):
+                parts = n.get('targets') or [n]
+                groups, previews, unindexed = {}, [], []
+                for part in parts:
+                    m = sources.get(part.get('messageId'))
+                    ref = part.get('sourceRef')
+                    quote = part.get('quote','').strip()
+                    kind = (part.get('locator') or {}).get('kind','text')
+                    if not quote:
                         continue
-                elif _plain(quote) not in _plain(excerpt):
+                    try:
+                        if not m or not ref:
+                            raise ValueError
+                        excerpt = read_note.extract(m['text'],ref,separator='')
+                        if kind == 'text':
+                            if ''.join(excerpt.split()) != ''.join(quote.split()):
+                                raise ValueError
+                        elif not _plain(quote) or _plain(quote) not in _plain(excerpt):
+                            raise ValueError
+                    except ValueError:
+                        if quote not in unindexed:
+                            unindexed.append(quote)
+                        if quote not in previews:
+                            previews.append(quote)
+                        continue
+                    groups.setdefault(m['id'],[]).extend(ref['ranges'])
+                    if quote not in previews:
+                        previews.append(quote)
+                if not groups:
                     continue
-                entries[label] = (m,n['sourceRef'])
+                refs, excerpts = [], []
+                for mid,ranges in groups.items():
+                    m = sources[mid]
+                    merged = []
+                    for a,b in sorted(ranges):
+                        if merged and a <= merged[-1][1]:
+                            merged[-1][1] = max(b,merged[-1][1])
+                        else:
+                            merged.append([a,b])
+                    for i in range(0,len(merged),128):
+                        ref = dict(version=read_note.version(m['text']), ranges=merged[i:i+128])
+                        refs.append((m,ref))
+                        if question:
+                            text = read_note.extract(m['text'],ref)
+                            excerpts.append(read_note.distinguish(m['text'],ref['ranges'],text))
+                entries[label] = refs
                 if question:
-                    excerpt = read_note.extract(m['text'],n['sourceRef'])
-                    indexed[label] = read_note.distinguish(m['text'],n['sourceRef']['ranges'],excerpt)
+                    indexed[label] = ' / '.join(excerpts + unindexed)
                 else:
-                    indexed[label] = quote
+                    indexed[label] = ' / '.join(previews)
         if entries and not question:
             script = Path(read_note.__file__).resolve()
             if self.cwd and script.is_relative_to(self.cwd):
@@ -716,7 +749,7 @@ class Bridge:
                 raise BridgeError('delivery_unknown','前次投递回执缺失，请在 Codex 中核对。',True)
             new_turn = not state.get('turn')
             if new_turn:
-                if not self.sources and any(n.get('locator') or n.get('sourceRef') for n in notes):
+                if not self.sources and any(n.get('locator') or n.get('sourceRef') or n.get('targets') for n in notes):
                     try:
                         self.history()
                     except BridgeError:

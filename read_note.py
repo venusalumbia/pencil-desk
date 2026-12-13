@@ -78,19 +78,30 @@ def save(path, thread, job, entries):
         prior = db.execute('SELECT job FROM refs WHERE thread=? AND batch=? LIMIT 1',(thread,key)).fetchone()
         if prior and prior[0] != job:
             raise ValueError('批注索引冲突')
-        for label, (message, ref) in entries.items():
-            db.execute('INSERT OR IGNORE INTO sources VALUES (?,?)',(ref['version'],message['text']))
-            db.execute('INSERT OR IGNORE INTO refs VALUES (?,?,?,?,?,?,?,?)',
-                       (thread,key,label,job,message.get('turnId'),message['id'],
-                        ref['version'],json.dumps(ref['ranges'])))
+        # Keep v0.2 references readable, including when rolling back the app.
+        db.execute('''CREATE TABLE IF NOT EXISTS extra_refs (
+            thread TEXT, batch TEXT, label INTEGER, part INTEGER, turn TEXT, message TEXT,
+            digest TEXT, spans TEXT, PRIMARY KEY(thread,batch,label,part))''')
+        for label, parts in entries.items():
+            for part,(message,ref) in enumerate(parts):
+                db.execute('INSERT OR IGNORE INTO sources VALUES (?,?)',(ref['version'],message['text']))
+                data = (thread,key,label,part if part else job,message.get('turnId'),
+                        message['id'],ref['version'],json.dumps(ref['ranges']))
+                if part:
+                    db.execute('INSERT OR IGNORE INTO extra_refs VALUES (?,?,?,?,?,?,?,?)',data)
+                else:
+                    db.execute('INSERT OR IGNORE INTO refs VALUES (?,?,?,?,?,?,?,?)',data)
     return key
 
 
 def read(path, thread, batch, label, page):
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
-        rows = db.execute('''SELECT label,digest,spans,body FROM refs JOIN sources USING(digest)
-            WHERE thread=? AND batch=? AND (? IS NULL OR label=?) ORDER BY label''',
-            (thread,batch,label,label))
+        query = 'SELECT label,digest,spans,0 AS part FROM refs WHERE thread=?1 AND batch=?2'
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='extra_refs'").fetchone():
+            query += ' UNION ALL SELECT label,digest,spans,part FROM extra_refs WHERE thread=?1 AND batch=?2'
+        rows = db.execute('SELECT label,digest,spans,body FROM ('+query+
+                          ') JOIN sources USING(digest) WHERE ?3 IS NULL OR label=?3 ORDER BY label,part',
+                          (thread,batch,label))
         # Page the whole result, even if no specific label was requested.
         skip, remaining, output = (page-1)*PAGE, PAGE, []
         for number,digest,spans,body in rows:

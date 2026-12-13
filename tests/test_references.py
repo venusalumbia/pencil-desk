@@ -127,3 +127,36 @@ class References(unittest.TestCase):
             prompt = ''.join(p['text'] for p in params['input'])
             self.assertEqual(prompt.count('read_note.py'),1)
             self.assertIn('原文内容',self.read(prompt,'3').stdout)
+
+    def test_group_spans_messages_and_merges_overlapping_references(self):
+        extra = '第一行\n第二行\n第三行\n不该包含'
+        self.bridge.sources.append(dict(id='other',role='assistant',turnId='two',text=extra))
+        digest = hashlib.sha256(extra.encode()).hexdigest()
+        target = dict(messageId='other',quote='第一行',locator={'kind':'lines'},
+                      sourceRef=dict(version=digest,ranges=[[0,11]]))
+        n = dict(self.note,targets=[self.note,target,
+                 dict(target,quote='第二行',sourceRef=dict(version=digest,ranges=[[4,7]]))])
+        check_notes(dict(kind='batch',notes=[n]))
+        msg = self.prompt(n)
+        self.assertNotIn('第三行',msg)
+        self.assertIn('第一行',msg)
+        self.assertEqual(msg.count('解释一下'),1)
+        out = self.read(msg,'2').stdout
+        self.assertIn('原文内容',out)
+        self.assertEqual(out.count('第二行'),1)
+        self.assertIn('第三行',out)
+        self.assertNotIn('不该包含',out)
+        self.assertIn('第三行',self.prompt(n,question=True))
+        target['sourceRef']['ranges'] = [[7,4]]
+        with self.assertRaises(ValueError):
+            check_notes(dict(kind='batch',notes=[n]))
+
+    def test_group_preserves_unindexed_quotes_in_fallback_and_questions(self):
+        other = dict(messageId='old',quote='另一处文字')
+        n = dict(self.note,targets=[self.note,other])
+        self.assertIn('另一处文字',self.prompt(n,question=True))
+        self.bridge.sources = []
+        msg = self.prompt(n)
+        self.assertIn('另一处文字',msg)
+        self.assertIn('测试',msg)
+        self.assertNotIn('read_note.py',msg)

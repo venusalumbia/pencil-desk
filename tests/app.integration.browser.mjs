@@ -115,7 +115,8 @@ async function circle(page, box, placement) {
   await page.mouse.up()
   const x = cx + rx + 36, y = cy + 15
   if (placement === 'finger-tap') {
-    await page.touchscreen.tap(x, y)
+    await page.locator('#create-note').tap()
+    await page.locator('#start-typing').tap()
     await page.locator('#editor').waitFor({ timeout: 3500 })
     assert.equal(await page.locator('#comment').evaluate(el => document.activeElement === el), true)
   } else if (placement) {
@@ -140,6 +141,8 @@ async function circle(page, box, placement) {
       return { focusedBeforeTouchEnd, focusedDuringTouchEnd }
     }, { x, y, pencilEndOrder: placement })
     assert.deepEqual(result, { focusedBeforeTouchEnd: false, focusedDuringTouchEnd: false })
+    assert.ok(await page.locator('#editor').isHidden())
+    await page.locator('#create-note').tap()
     await page.locator('#editor').waitFor()
     const input = page.locator('#comment')
     assert.equal(await input.evaluate(el => document.activeElement === el), false)
@@ -164,7 +167,8 @@ async function circle(page, box, placement) {
     assert.equal(await input.evaluate(el => document.activeElement === el), true)
     assert.deepEqual(await input.boundingBox(), box, 'entering text should not shift the editor')
   } else {
-    await page.mouse.click(x, y)
+    await page.locator('#create-note').click()
+    if (await page.locator('#start-typing').isVisible()) await page.locator('#start-typing').tap()
   }
   await page.locator('#editor').waitFor()
 }
@@ -540,10 +544,11 @@ test('rapid Pencil strokes retain the circle and create exactly one connector ac
         return e.defaultPrevented
       }
       if (touch('touchstart', 1, p)) failures.push('reading mode captured Pencil')
-      for (const scenario of ['normal', 'missing first end', 'late capture loss', 'late touch end',
+      for (const tool of [null,'auto']) for (const scenario of ['normal', 'missing first end', 'late capture loss', 'late touch end',
         'native circle missing end', 'pointer circle missing end', 'finger reuses id',
         'native only', 'native first', 'pointer cancelled', 'cancel and retry', 'pointer only']) {
         view.setMode(false)
+        view.setTool(tool)
         view.setMode(true)
         created.length = 0
         const nativeCircle = scenario === 'native circle missing end'
@@ -579,7 +584,11 @@ test('rapid Pencil strokes retain the circle and create exactly one connector ac
         if (scenario !== 'pointer only') guarded.push(touch('touchmove', 2, q))
         if (!['native only', 'pointer cancelled'].includes(scenario)) pen('pointerup', q)
         if (scenario !== 'pointer only') guarded.push(touch('touchend', 2, q))
-        if (created.length !== 1 || created[0].quote !== '示例文本' ||
+        if (tool) {
+          if (created.length || view.count() !== 2) failures.push(scenario + ': expected two pending marks')
+          view.createNote()
+          if (created.length !== 1 || created[0].quote !== '示例文本') failures.push(scenario + ': expected one group')
+        } else if (created.length !== 1 || created[0].quote !== '示例文本' ||
             Math.hypot(created[0].x - q[0], created[0].y - q[1]) > 1) failures.push(scenario)
         if (guarded.includes(false)) failures.push(scenario + ': native gesture not blocked')
       }
@@ -649,7 +658,8 @@ test('undo and redo unfinished marks and whole local drafts without touching sen
     assert.equal(await page.locator('#note-count').textContent(), '0')
     await redo.tap()
     await preview.first().waitFor({state:'attached'})
-    await page.touchscreen.tap(r.x + r.width + 45, r.y + r.height + 22)
+    await page.locator('#create-note').tap()
+    await page.locator('#start-typing').tap()
     await page.locator('#comment').fill('这一条要保留')
     await screenshot(page, 'annotation-editor')
     await page.setViewportSize({width:768,height:1024})
@@ -664,7 +674,10 @@ test('undo and redo unfinished marks and whole local drafts without touching sen
     await page.locator('#fold').click()
     const pin = page.locator('.pd-note-pin')
     await pin.waitFor()
+    // Rotation and closing the editor can both queue a pin layout.
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
     const original = await pin.boundingBox()
+    assert.ok(original && original.width>0)
     await mark()
     await undo.tap()
     assert.equal(await pin.count(), 1, 'unfinished selection must take priority')
@@ -931,6 +944,142 @@ test('list markers, literal numbering and headings target structures; SSE append
   } finally {
     history.messages[1].text = original
     await browser?.close()
+    server.close()
+  }
+})
+
+test('grouped marks: edge snap, braces, undo, settings, badges, one payload',async () => {
+  const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine = process.env.TEST_BROWSER || 'chromium'
+  const {server,submissions}=fixture()
+  const original=history.messages[1].text
+  const source='前文。**刷新 iPad 网页即可体验。**\n\n1. 调整工具位置\n2. 优化下划线\n3. 支持连续标画\n4. 延后功能'
+  history.messages[1].text=source
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+  const browser=await engines[engine].launch({executablePath:engine==='chromium'?process.env.CHROME_BIN:undefined})
+  try {
+    const page=await browser.newPage({viewport:{width:1100,height:774},hasTouch:true,isMobile:true})
+    page.setDefaultTimeout(3200)
+    const errors=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    const $=s=>page.locator(s)
+    await page.goto('http://127.0.0.1:'+server.address().port)
+    await $('.pd-message-body strong').waitFor()
+    await $('#mode').tap()
+    const create=$('#create-note')
+    assert.ok(await create.isVisible())
+    assert.ok((await create.boundingBox()).x<180)
+    assert.ok(await create.isDisabled())
+    async function pen(points) {
+      await page.mouse.move(...points[0])
+      await page.mouse.down()
+      for(const pt of points.slice(1)) await page.mouse.move(...pt,{steps:4})
+      await page.mouse.up()
+    }
+    const r=await $('.pd-message-body strong').boundingBox()
+    const y=r.y+r.height+2
+    await pen([[r.x+1,y],[r.x+38,y+7],[r.x+90,y],[r.x+r.width+34,y]])
+    const first=await $('ol li').first().boundingBox(), last=await $('ol li').nth(2).boundingBox()
+    const x=first.x-42, top=first.y-1, bottom=last.y+last.height*0.24, mid=(top+bottom)/2
+    await pen([[x+7,top],[x,top+7],[x,mid-9],[x-8,mid],[x,mid+7],[x,bottom-6],[x+6,bottom]])
+    assert.match(await create.innerText(),/2 笔/)
+    assert.ok(await $('#editor').isHidden())
+    await $('#undo-annotation').tap()
+    assert.match(await create.innerText(),/1 笔/)
+    await $('#redo-annotation').tap()
+    assert.match(await create.innerText(),/2 笔/)
+    await screenshot(page,'continuous')
+    await create.tap()
+    await $('#editor').waitFor()
+    const box=await $('#editor').boundingBox()
+    assert.ok(Math.abs(box.y-8)<2 && Math.abs(box.x+box.width-1092)<2,JSON.stringify(box))
+    await $('.pd-main-pin').waitFor()
+    assert.equal(await $('.pd-main-pin').count(),1)
+    assert.deepEqual(await $('.pd-mini-pin').allTextContents(),['1','1'])
+    await $('#fold').tap()
+    await $('.pd-mini-pin').last().tap()
+    await $('#editor').waitFor()
+    await $('.pd-highlight').waitFor({state:'attached'})
+    assert.equal(await $('.pd-highlight').count(),1)
+    await $('#question-kind').tap()
+    await $('.pd-mini-pin.pd-question').first().waitFor()
+    assert.deepEqual(await $('.pd-mini-pin').allTextContents(),['问 1','问 1'])
+    await $('#normal-kind').tap()
+    await $('#fold').tap()
+    await $('#undo-annotation').tap()
+    await $('.pd-main-pin').waitFor({state:'detached'})
+    assert.equal(await $('.pd-main-pin').count(),0)
+    await $('#redo-annotation').tap()
+    await $('.pd-main-pin').waitFor()
+    await $('#auto-expand').uncheck()
+    const large=await $('.pd-main-pin').boundingBox()
+    const small=await $('.pd-mini-pin').first().boundingBox()
+    assert.ok(Math.abs((large.y+large.height/2)-(small.y+small.height/2))>10 || small.x<r.x,
+      'a badge should not cover the automatic arrow')
+    await screenshot(page,'group')
+    await $('#mode').tap()
+    await $('#send-main').tap()
+    await $('#confirm-review').tap()
+    await page.waitForFunction(()=>!document.querySelector('#review').open)
+    const batch=submissions[0].notes
+    assert.equal(batch.length,1)
+    const refs=batch[0].targets
+    assert.equal(refs[0].quote.trim(),'刷新 iPad 网页即可体验。')
+    assert.equal(refs[1].locator.kind,'lines')
+    assert.equal(batch[0].images.length,0)
+    const selected=refs[1].sourceRef.ranges.map(r=>source.slice(...r)).join('')
+    assert.match(selected,/调整工具位置[\s\S]*支持连续标画/)
+    assert.doesNotMatch(selected,/延后功能/)
+    await page.reload()
+    await $('.pd-mini-pin').last().waitFor()
+    await $('#mode').tap()
+    assert.ok(!await $('#auto-expand').isChecked())
+    await page.setViewportSize({width:820,height:1100})
+    await $('[data-tool="vertical"]').tap()
+    const a=await $('ol li').first().boundingBox(), b=await $('ol li').nth(1).boundingBox()
+    await pen([[a.x+200,a.y],[a.x+200,b.y+b.height]])
+    await create.tap()
+    assert.ok(await $('#editor').isHidden())
+    await $('.pd-main-pin').nth(1).waitFor()
+    assert.equal(await $('.pd-main-pin').count(),2)
+    await screenshot(page,'continuous-portrait')
+    await $('[data-tool="free"]').tap()
+    await pen([[a.x+420,a.y],[a.x+460,a.y+32]])
+    await pen([[a.x+460,a.y],[a.x+420,a.y+32]])
+    assert.match(await create.innerText(),/2 笔/)
+    await create.tap()
+    await $('.pd-main-pin').nth(2).waitFor()
+    await $('[data-tool="underline"]').tap()
+    for (const index of [2,3]) {
+      const line=await $('ol li').nth(index).evaluate(el=>{
+        const range=document.createRange()
+        range.selectNodeContents(el)
+        const {x,right,bottom}=range.getBoundingClientRect()
+        return {x,right,bottom}
+      })
+      await pen([[line.x+1,line.bottom+1],[line.right+5,line.bottom+1]])
+    }
+    await create.tap()
+    await $('.pd-main-pin').nth(3).waitFor()
+    await $('#mode').tap()
+    await $('#send-main').tap()
+    await $('#confirm-review').tap()
+    await page.waitForFunction(()=>!document.querySelector('#review').open)
+    const [vertical,free,lines]=submissions[1].notes
+    assert.equal(vertical.locator.kind,'lines')
+    assert.equal(free.images.length,1)
+    const dimensions=await page.evaluate(async src=>{
+      const img=new Image()
+      img.src=src
+      await img.decode()
+      return [img.width,img.height]
+    },free.images[0])
+    assert.ok(dimensions[0]>dimensions[1],'nearby free strokes should share one crop')
+    assert.deepEqual(lines.targets.map(t=>t.quote),['支持连续标画','延后功能'])
+    assert.deepEqual(errors,[])
+  } finally {
+    history.messages[1].text=original
+    await browser.close()
     server.close()
   }
 })

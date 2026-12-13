@@ -1,3 +1,4 @@
+import { pinLayout, combinePictures } from './mark-group.js'
 import { indexBlocks, locateSource } from './source-map.js'
 import { marked } from './vendor/conversation/marked.esm.js'
 import DOMPurify from './vendor/conversation/purify.es.js'
@@ -244,15 +245,15 @@ function hitOpenMark(rect, points) {
 }
 // A single, mostly horizontal stroke selects a continuous interval on one
 // visual row. The pen can drift below the text between the two endpoints.
-function underlineRange(glyphs, points) {
+function underlineRange(glyphs, points, forced) {
   let left = points[0], right = points.at(-1)
   if (left.x > right.x) [left, right] = [right, left]
   const box = bounds(points)
   const width = right.x - left.x
-  if (!glyphs.length || width < Math.max(3 * box.height, 0.8 * box.width)) return
+  if (!glyphs.length || width < (forced ? 6 : Math.max(3 * box.height, 0.8 * box.width))) return
   let travel = 0
   for (let i = 1; i < points.length; i++) travel += length(points[i-1],points[i])
-  if (travel > 1.25 * width) return
+  if (!forced && travel > 1.25 * width) return
 
   function endpoint(p, start) {
     let best = -1, distance = Infinity
@@ -262,7 +263,8 @@ function underlineRange(glyphs, points) {
       if (start ? rect.right <= p.x + inset : rect.left >= p.x - inset) continue
       const gap = Math.max(rect.left - p.x, p.x - rect.right, 0)
       const dy = Math.abs(rect.bottom - p.y)
-      if (gap > rect.height * 0.5 || dy > rect.height * 0.55) continue
+      // A natural pen lift often lands in the margin after the last glyph.
+      if (gap > Math.min(64,rect.height*3) || dy > rect.height * (forced ? 0.8 : 0.55)) continue
       if (gap + dy < distance) {
         best = i
         distance = gap + dy
@@ -280,7 +282,7 @@ function underlineRange(glyphs, points) {
   return interval
 }
 
-function hitText(body, points, box, open) {
+function hitText(body, points, box, open, forced=false) {
   const glyphs = []
   const r = document.createRange()
   for (const { node, start: base } of textNodes(body)) {
@@ -306,7 +308,7 @@ function hitText(body, points, box, open) {
     }
     visit(0, node.length)
   }
-  const underline = open && underlineRange(glyphs, points)
+  const underline = open && underlineRange(glyphs, points, forced)
   const spans = [], parts = [], rects = [], lines = []
   for (const {node,base,a,b,rect} of underline || glyphs) {
     if (open && !underline && !hitOpenMark(rect, points)) continue
@@ -341,6 +343,27 @@ function hitText(body, points, box, open) {
       .join('\n')
   }
 }
+// Braces and margin strokes refer to visual lines, including wrapped
+// paragraphs. Reject strokes through the middle of prose in automatic mode.
+function verticalHit(body, box, forced) {
+  const r = body.getBoundingClientRect()
+  const x = (box.left+box.right)/2
+  // A brace often stops just inside the first or last line. Admit those
+  // glyph centres without extending into an adjacent full line.
+  const pad = Math.min(10, (parseFloat(getComputedStyle(body).lineHeight) || 28) * 0.33)
+  const bounds = {left:r.left-1,right:r.right+1,top:box.top-pad,bottom:box.bottom+pad}
+  const hit = hitText(body, [
+    {x:bounds.left,y:bounds.top},{x:bounds.right,y:bounds.top},
+    {x:bounds.right,y:bounds.bottom},{x:bounds.left,y:bounds.bottom}
+  ],bounds,false)
+  if (!hit.quote) return
+  const rows = rowBoxes(hit.rects)
+  const left = rows.every(row=>x <= row.left+7)
+  const right = rows.every(row=>x >= row.right-7)
+  if (!forced && !left && !right) return
+  return {hit,side:left || (!right && x<r.left+r.width/2) ? 'left' : 'right'}
+}
+
 function findTextShift(full, anchor, spans) {
   const first = spans[0],
     last = spans.at(-1)
@@ -470,7 +493,13 @@ function getGeometry(body, anchor) {
     rows.length &&
     (rows.length !== anchor.rows ||
       (rows.length > 1 && Math.abs(reference.width - (anchor.sourceWidth || reference.width)) > 12))
-  const shapes = reflow
+  const shapes = anchor.side && rects.length
+    ? [ink.map(([x,y]) => ({
+        x:(anchor.side==='left' ? reference.left+x*anchor.sourceWidth :
+          reference.right+(x-1)*anchor.sourceWidth),
+        y:reference.top+y*reference.height
+      }))]
+    : reflow
     ? rows.map((row) =>
         anchor.strokeKind === 'underline'
           ? [
@@ -622,8 +651,9 @@ export function createConversation(
     messagesEl = make('div', 'pd-messages')
   const ink = svg('svg', { class: 'pd-ink', 'aria-hidden': 'true' })
   const savedInk = svg('g'),
+    queuedInk = svg('g'),
     liveInk = svg('g')
-  ink.append(savedInk, liveInk)
+  ink.append(savedInk, queuedInk, liveInk)
   const buttons = make('div', 'pd-note-pins')
   const hint = make('div', 'pd-gesture-hint')
   hint.setAttribute('role', 'status')
@@ -647,6 +677,9 @@ export function createConversation(
     momentum = 0
   let pencilContact = null
   let hasGesture = false
+  let tool = null, highlighted = null
+  const marks = []
+  let previousCount = 0, marksDirty = true
   const placementHint = '从笔迹画出箭头，或用手指轻点落点直接键入'
   const eventPoint = (e) => ({ x: e.clientX, y: e.clientY })
   function status(msg) {
@@ -663,13 +696,14 @@ export function createConversation(
   }
   function draw() {
     frame = 0
-    buttons.inert = !!pending
+    buttons.inert = !!pending || !!marks.length
     const origin = thread.getBoundingClientRect()
     const svgPath = (points, attrs = {}) => svg('path', { d: path(points, origin), ...attrs })
     if (savedDirty) {
       savedDirty = false
       const rendered = document.createDocumentFragment(),
         pins = document.createDocumentFragment()
+      const place = pinLayout(origin,items)
       for (const note of notes) {
         const g = currentGeometry(note)
         if (!g) continue
@@ -677,14 +711,36 @@ export function createConversation(
         const group = svg('g', { 'data-note-id': note.id })
         if (question) group.setAttribute('stroke', g.color)
         rendered.append(group)
-        for (const shape of g.shapes) group.append(svgPath(shape, { 'data-note-ink': note.id }))
+        if (highlighted===note.id) group.classList.add('pd-highlight')
+        const parts=[note.anchor,...(note.anchor.more || [])]
+        const geometries=parts.map((anchor,i)=>i ? currentGeometry({...note,anchor}) : g)
+        for (const part of geometries) if (part)
+          for (const shape of part.shapes) group.append(svgPath(shape, { 'data-note-ink': note.id }))
         const pin = make('button', 'pd-note-pin')
         pin.type = 'button'
         pin.classList.toggle('pd-question', question)
         const index = note.index ?? notes.indexOf(note) + 1
         pin.textContent = String(note.pinLabel || (question ? '问 ' + index : index))
         pin.setAttribute('aria-label', '打开批注 ' + pin.textContent)
-        const halfWidth = Math.max(12, Math.ceil(measure.measureText(pin.textContent).width / 2) + 6)
+        const auto=note.anchor.autoLeader
+        const halfWidth = Math.max(auto?16:12, Math.ceil(measure.measureText(pin.textContent).width / 2) + 6)
+        if (auto) {
+          pin.classList.add('pd-main-pin')
+          Object.assign(g,place(g,note.anchor.messageId,halfWidth,16))
+          if (parts.length>1) geometries.forEach((part,i)=>{
+            if (!part) return
+            const mini=make('button','pd-note-pin pd-mini-pin')
+            mini.type='button'
+            mini.classList.toggle('pd-question',question)
+            mini.textContent=pin.textContent
+            mini.setAttribute('aria-label',pin.textContent+' · 第 '+(i+1)+' 笔')
+            const {endpoint}=place(part,parts[i].messageId,Math.max(9,halfWidth-6),10,true)
+            mini.style.left=(endpoint.x-origin.left)+'px'
+            mini.style.top=(endpoint.y-origin.top)+'px'
+            mini.addEventListener('click',()=>onOpen(note.id,mini.getBoundingClientRect()))
+            pins.append(mini)
+          })
+        }
         const x = snip(g.endpoint.x - origin.left, halfWidth, Math.max(halfWidth, origin.width - halfWidth))
         const y = snip(g.endpoint.y - origin.top, 12, Math.max(12, origin.height - 12))
         const tip = { x: x + origin.left, y: y + origin.top }
@@ -698,7 +754,7 @@ export function createConversation(
           const d = length(prev, tip),
             dx = (tip.x - prev.x) / d,
             dy = (tip.y - prev.y) / d
-          const edge = Math.min(halfWidth / Math.abs(dx), 12 / Math.abs(dy)) + 2
+          const edge = Math.min(halfWidth / Math.abs(dx), (auto?16:12) / Math.abs(dy)) + 2
           const arrow = { x: tip.x - edge * dx, y: tip.y - edge * dy }
           group.append(
             svgPath(
@@ -719,29 +775,41 @@ export function createConversation(
       savedInk.replaceChildren(rendered)
       buttons.replaceChildren(pins)
     }
-    const preview = document.createDocumentFragment()
-    if (pending) {
-      const item = items.get(pending.anchor.messageId)
+    function previewSelection(selection, layer) {
+      const item = items.get(selection.anchor.messageId)
       if (item)
-        for (const shape of getGeometry(item.body, pending.anchor).shapes)
-          preview.append(svgPath(shape, { class: 'pd-preview' }))
+        for (const shape of getGeometry(item.body, selection.anchor).shapes)
+          layer.append(svgPath(shape, { class: 'pd-preview' }))
     }
+    // Pending strokes stay in thread coordinates while the Pencil moves.
+    if (marksDirty) {
+      marksDirty = false
+      const queued = document.createDocumentFragment()
+      for (const selection of marks) previewSelection(selection, queued)
+      queuedInk.replaceChildren(queued)
+    }
+    const preview = document.createDocumentFragment()
+    if (pending) previewSelection(pending, preview)
     if (active?.points?.length) preview.append(svgPath(active.points, { class: 'pd-preview' }))
     liveInk.replaceChildren(preview)
   }
   function schedule() {
     const drawing = !!(active || pending)
-    if (drawing !== hasGesture) {
+    if (drawing !== hasGesture || previousCount !== marks.length) {
+      if (previousCount !== marks.length) marksDirty = true
+      previousCount = marks.length
       hasGesture = drawing
       onGestureChange()
     }
     if (!frame && !disposed) frame = requestAnimationFrame(draw)
   }
   function invalidate() {
+    marksDirty = true
     savedDirty = true
     schedule()
   }
-  function cancel() {
+  function cancel(clear = true) {
+    if (clear) marks.length = 0
     const pointer = active?.id
     active = null
     if (pointer != null && thread.hasPointerCapture?.(pointer)) thread.releasePointerCapture(pointer)
@@ -755,8 +823,8 @@ export function createConversation(
   // Keep the original text/image anchor and pending capture. Re-project
   // against the current message when redoing after scrolling or reflow.
   function undoGesture() {
-    const selection = pending || (active?.points.length > 1 ? select(active.points) : null)
-    cancel()
+    const selection = active ? (active.points.length > 1 ? select(active.points) : null) : pending || marks.pop()
+    cancel(false)
     if (!selection) return null
     const { anchor, picture } = selection
     return { anchor, picture }
@@ -764,6 +832,11 @@ export function createConversation(
   function redoGesture(selection) {
     const item = items.get(selection.anchor.messageId)
     if (!item || !mode || active || pending) return false
+    if (tool) {
+      marks.push(selection)
+      schedule()
+      return true
+    }
     const body = item.body
     const existing = notes.filter(n => n.anchor?.messageId === selection.anchor.messageId)
       .map(currentGeometry).filter(Boolean)
@@ -835,14 +908,18 @@ export function createConversation(
     const box = bounds(loop)
     const diagonal = Math.hypot(box.width, box.height)
     if (diagonal < 9) return null
-    const open = Math.min(box.width, box.height) < 4 || length(loop[0], loop.at(-1)) > diagonal * 0.6
+    const open = tool === 'underline' || tool === 'vertical' || Math.min(box.width, box.height) < 4 ||
+      length(loop[0], loop.at(-1)) > diagonal * 0.6
+    const vertical = tool === 'vertical' || (tool === 'auto' && open && box.height>=25 &&
+      box.height > box.width*2.2 && Math.abs(loop[0].y-loop.at(-1).y) > box.height*0.75)
     if (!open && box.width * box.height < 65) return null
-    const search = open ? padBounds(box, 10) : box
+    const search = open ? padBounds(box, tool==='underline' ? 16 : 10) : box
+    const pick = vertical ? {...search,left:search.left-60,right:search.right+60} : search
     let item = null,
       best = 0,
       messageId = null
     for (const [id, entry] of items) {
-      const score = areaOverlap(search, entry.body.getBoundingClientRect())
+      const score = areaOverlap(pick, entry.body.getBoundingClientRect())
       if (score > best) {
         best = score
         item = entry
@@ -850,10 +927,14 @@ export function createConversation(
       }
     }
     if (!item) return null
-    const body = item.body,
-      hit = hitText(body, loop, search, open),
-      image = hitImage(body, loop, open ? padBounds(box, 1) : box)
-    const target = !image && structure(body, hit, loop, box, open)
+    const body = item.body
+    const image = hitImage(body, loop, open ? padBounds(box, 1) : box)
+    const verticalSelection = vertical && !image && verticalHit(body,box,tool==='vertical')
+    const hit = verticalSelection?.hit || hitText(body,loop,search,open,tool==='underline')
+    const target = verticalSelection ? {locator:{
+      kind:'lines', sample:compact(hit.quote.split('\n')[0]).slice(0,48),
+      label:rowBoxes(hit.rects).length+' 行'
+    }} : !image && structure(body, hit, loop, box, open)
     const reference = image ? 'image' : target?.rect ? 'marker' : hit.rects.length ? 'text' : 'body'
     const r = image?.rect || target?.rect || (hit.rects.length ? union(hit.rects) : body.getBoundingClientRect())
     const full = body.innerText
@@ -880,7 +961,10 @@ export function createConversation(
       if (target.rect) anchor.marker = target.marker
       if (target.locator.kind !== 'text') anchor.quote = target.locator.sample
     }
-    if (hit.underline) anchor.strokeKind = 'underline'
+    if (verticalSelection) {
+      anchor.strokeKind='vertical'
+      anchor.side=verticalSelection.side
+    } else if (hit.underline) anchor.strokeKind = 'underline'
     else if (open) {
       const first = loop[0],
         last = loop.at(-1),
@@ -918,10 +1002,10 @@ export function createConversation(
     }
     const separated = spans.some((s,i) => i && plain.slice(spans[i-1].end,s.start).trim())
     const ambiguous = !target || separated || (item.sourceVersion && !anchor.sourceRef)
-    const capture = !!image || !!ambiguous || anchor.strokeKind === 'mark' ||
+    const capture = tool === 'free' || !!image || !!ambiguous || anchor.strokeKind === 'mark' ||
       existing.some((g) => areaOverlap(padBounds(g.box, 2), search))
     anchor.confidence = capture ? 'low' : 'high'
-    const picture = capture ? snapshot(body, [loop], box, image, existing).catch(() => null) : null
+    const picture = capture && !tool ? snapshot(body, [loop], box, image, existing).catch(() => null) : null
     return { anchor, picture, body, image, existing }
   }
   // The second diagonal of an X crosses the middle of the first stroke
@@ -975,6 +1059,50 @@ export function createConversation(
     const capture =
       selected.picture?.then((image) => (image ? { image } : { imageUnavailable: true })) ?? null
     return onCreate(selected.anchor, rect, capture)
+  }
+  // Wait until creation to rasterise ambiguous marks. Neighbouring strokes
+  // share the same crop, so a hand-drawn symbol retains its geometry.
+  function groupPictures(batch) {
+    const crops = [], pictures = []
+    for (const {anchor} of batch) {
+      if (anchor.confidence !== 'low') continue
+      const body = items.get(anchor.messageId)?.body
+      if (!body) {
+        pictures.push(null)
+        continue
+      }
+      const {shapes,box} = getGeometry(body,anchor)
+      const img = anchor.reference === 'image' ? body.querySelectorAll('img')[anchor.imageIndex] : null
+      const crop = {body, img, shapes, box, id:anchor.messageId}
+      for (let i=crops.length-1; i>=0; i--) {
+        const other = crops[i]
+        if (body !== other.body || img !== other.img ||
+            !areaOverlap(padBounds(crop.box,16),padBounds(other.box,16))) continue
+        crop.shapes.push(...other.shapes)
+        crop.box = union([crop.box,other.box])
+        crops.splice(i,1)
+      }
+      crops.push(crop)
+    }
+    for (const {body,img,shapes,box,id} of crops) {
+      const image = img && {img,rect:img.getBoundingClientRect()}
+      const existing = notes.filter(n=>n.anchor?.messageId===id).map(currentGeometry).filter(Boolean)
+      pictures.push(snapshot(body,shapes,box,image,existing).catch(()=>null))
+    }
+    return pictures
+  }
+  function createNote() {
+    if (!marks.length || active) return
+    const batch = marks.splice(0)
+    const anchor = { ...batch[0].anchor, autoLeader:true }
+    if (batch.length>1) anchor.more = batch.slice(1).map(m=>m.anchor)
+    const pictures=groupPictures(batch)
+    const capture=pictures.length ? combinePictures(pictures).catch(()=>({imageUnavailable:true})) : null
+    const g=currentGeometry({anchor})
+    const rect=g ? new DOMRect(g.box.right,g.box.top,16,16) : null
+    status('')
+    schedule()
+    onCreate(anchor,rect,capture)
   }
   function samePenStart(point) {
     // A completed loop also ends at its start. Only pair start events
@@ -1085,6 +1213,15 @@ export function createConversation(
       return finish(pending, pts)
     }
     if (pts.length < 2) {
+      schedule()
+      return
+    }
+    if (tool) {
+      const selection = select(pts)
+      if (selection) {
+        marks.push({anchor:selection.anchor,picture:selection.picture})
+        onMark()
+      }
       schedule()
       return
     }
@@ -1227,7 +1364,7 @@ export function createConversation(
   document.addEventListener(
     'keydown',
     (e) => {
-      if (e.key === 'Escape' && (active || pending)) cancel()
+      if (e.key === 'Escape' && (active || pending)) cancel(false)
       if (e.key === 'Enter' && pending && !e.target.closest('input,textarea,[contenteditable="true"]')) {
         e.preventDefault()
         const g = getGeometry(pending.body, pending.anchor)
@@ -1240,7 +1377,18 @@ export function createConversation(
   document.fonts?.ready.then(invalidate)
   return {
     setMessages,
-    hasGesture: () => !!(active || pending),
+    hasGesture: () => !!(active || pending || marks.length),
+    count: () => marks.length,
+    drawing: () => !!active,
+    setTool(value) { tool = value },
+    highlight(id) {
+      highlighted = id
+      // Opening and folding only affect the ink. Preserve the pin buttons
+      // and their hit targets while the editor changes focus.
+      for (const group of savedInk.children)
+        group.classList.toggle('pd-highlight', group.dataset.noteId === id)
+    },
+    createNote,
     undoGesture,
     redoGesture,
     setNotes(next = []) {

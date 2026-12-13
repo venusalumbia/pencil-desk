@@ -205,12 +205,18 @@ def check_notes(data):
     for n in notes:
         if not isinstance(n,dict) or not valid_id(n.get('id')) or n['id'] in ids:
             raise ValueError('批注编号无效或重复')
-        if 'sourceRef' in n and not valid_ref(n['sourceRef']):
-            raise ValueError('原文索引格式无效')
-        loc = n.get('locator')
-        if loc is not None and (not isinstance(loc,dict) or loc.get('kind') not in ('item','section','text')
-                or any(not isinstance(loc.get(k,''),str) or len(loc.get(k,''))>120 for k in ('sample','heading','label'))):
-            raise ValueError('原文定位格式无效')
+        targets = n.get('targets', [])
+        if not isinstance(targets,list):
+            raise ValueError('批注选区格式无效')
+        for part in [n,*targets]:
+            if not isinstance(part,dict) or any(not isinstance(part.get(k,''),str) for k in ('quote','messageId')):
+                raise ValueError('批注选区格式无效')
+            if 'sourceRef' in part and not valid_ref(part['sourceRef']):
+                raise ValueError('原文索引格式无效')
+            loc = part.get('locator',{})
+            if not isinstance(loc,dict) or loc and (loc.get('kind') not in ('item','section','text','lines')
+                    or any(not isinstance(loc.get(k,''),str) or len(loc.get(k,''))>120 for k in ('sample','heading','label'))):
+                raise ValueError('原文定位格式无效')
         ids.add(n['id'])
         if any(not isinstance(n.get(k,''),str) for k in ('quote','context','messageId','text')):
             raise ValueError('批注内容格式无效')
