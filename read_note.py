@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import uuid
+from note_layout import Layout
 
 PAGE = 900
 
@@ -94,7 +95,9 @@ def save(path, thread, job, entries):
     return key
 
 
-def read(path, thread, batch, label, page):
+def read(path, thread, batch, label, page, scope='selection'):
+    if scope not in ('selection','paragraph','section'):
+        raise ValueError('不支持的回读范围')
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
         query = 'SELECT label,digest,spans,0 AS part FROM refs WHERE thread=?1 AND batch=?2'
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='extra_refs'").fetchone():
@@ -107,9 +110,12 @@ def read(path, thread, batch, label, page):
         for number,digest,spans,body in rows:
             ranges = json.loads(spans)
             text = extract(body, dict(version=digest,ranges=ranges))
-            line = body.encode('utf-16-le')[:2*ranges[0][0]].decode('utf-16-le').count('\n')+1
-            text = distinguish(body,ranges,text)
-            chunk = f'批注{number} · 原文第{line}行起\n{text}\n'
+            if scope=='selection':
+                line = body.encode('utf-16-le')[:2*ranges[0][0]].decode('utf-16-le').count('\n')+1
+                parts = [(line,distinguish(body,ranges,text))]
+            else:
+                parts = Layout(body).expand(ranges,scope)
+            chunk = ''.join(f'批注{number} · 原文第{line}行起\n{excerpt}\n' for line,excerpt in parts)
             if skip >= len(chunk):
                 skip -= len(chunk)
                 continue
@@ -129,13 +135,17 @@ def main():
     parser.add_argument('batch')
     parser.add_argument('label', type=int, nargs='?')
     parser.add_argument('--page', type=int, default=1)
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--scope',choices=('selection','paragraph','section'),default='selection')
+    scope.add_argument('-p','--paragraph',dest='scope',action='store_const',const='paragraph')
+    scope.add_argument('-s','--section',dest='scope',action='store_const',const='section')
     args = parser.parse_args()
     try:
         thread = str(uuid.UUID(os.environ.get('CODEX_THREAD_ID','')))
         if args.page < 1:
             raise ValueError('页码从 1 开始')
         path = Path.home() / 'Library/Application Support/PencilDesk' / thread / 'references.sqlite3'
-        print(read(path, thread, args.batch, args.label, args.page))
+        print(read(path, thread, args.batch, args.label, args.page, args.scope))
     except (ValueError,sqlite3.Error) as exc:
         parser.exit(1, f'未能核实原文，请勿猜测。{exc}\n')
 

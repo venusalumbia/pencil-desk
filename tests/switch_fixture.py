@@ -56,7 +56,7 @@ class FakeCodex:
         stop.wait()
 
     def submit(self, key, notes, question, **kwargs):
-        return dict(status='queued',clientId=self.tid)
+        return dict(status='queued',clientId=self.tid,direct=self.tid in vs)
 
 
 class FakeIndex:

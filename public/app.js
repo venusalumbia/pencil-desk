@@ -430,8 +430,11 @@ function label(n) {
   if (!j) return n.kind === 'question' ? '待提问' : '草稿'
   if (j.status === 'failed') return '发送失败'
   if (j.status === 'uncertain') return '待核对'
-  if (j.status === 'done')
-    return n.kind === 'question' ? '已回答' : j.result?.status === 'queued' ? '已入队' : '已送达'
+  if (j.status === 'done') {
+    if (n.kind === 'question') return '已回答'
+    const delivery = j.result?.status === 'queued' ? '已入队' : '已送达'
+    return j.result?.direct ? '直连 · ' + delivery : delivery
+  }
   return n.kind === 'question' ? '正在提问' : '提交中'
 }
 function renderNotes() {

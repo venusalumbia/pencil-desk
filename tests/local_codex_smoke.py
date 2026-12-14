@@ -30,6 +30,7 @@ class Responses(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.arrivals.append(time.monotonic())
         self.server.inputs.append(json.dumps(payload['input'], ensure_ascii=False))
         seq = len(self.server.inputs)
         self.server.release.wait(8)
@@ -96,7 +97,7 @@ def submit(bridge, text, *, image=None, question=False):
     return bridge.submit(str(uuid4()), [note], question=question, round=1)
 
 
-def check(exe, model, data):
+def check(exe, model, data, link=False):
     with _RPC() as desktop:
         home = seed(desktop, 'Other conversation')
     desks = Workspaces(home, data)
@@ -114,15 +115,38 @@ def check(exe, model, data):
         print('OK: only the VS Code project was selectable')
         start = len(model.inputs)
         image = 'data:image/png;base64,'+base64.b64encode((ROOT/'public/icon.png').read_bytes()).decode()
-        submit(bridge, 'image_note', image=image)
+        sent = time.monotonic()
+        receipt = submit(bridge, 'image_note', image=image)
+        assert bool(receipt.get('direct')) == link
         wait(lambda: len(model.inputs) > start)
+        elapsed = model.arrivals[start]-sent
+        print(f'Submit to model: {elapsed:.3f}s (link={link})')
+        if link:
+            assert elapsed < 1.0, 'unexpected wait on idle connected session'
         assert 'image_note' in model.inputs[-1] and 'data:image/png' in model.inputs[-1]
         wait(lambda: client.call('thread/read', dict(threadId=sid))['thread']['status']['type']=='idle')
+        if link:
+            # Keep the first turn busy. A second fast delivery must not steer it.
+            n = len(model.inputs)
+            model.release.clear()
+            submit(bridge, 'busy_first')
+            wait(lambda: len(model.inputs)>n, 4)
+            submit(bridge, 'busy_second')
+            assert len(model.inputs)==n+1
+            model.release.set()
+            wait(lambda: len(model.inputs)==n+2, 6)
+            assert 'busy_first' in model.inputs[n] and 'busy_second' not in model.inputs[n]
+            assert 'busy_second' in model.inputs[n+1]
+            wait(lambda: client.call('thread/read',dict(threadId=sid))['thread']['status']['type']=='idle')
+            print('OK: active editor respected queue order')
         q = submit(bridge, 'question', question=True)
         assert q['threadId'] != sid and q['answer'] == 'ok'
         assert len(menu()) == 1
         print('OK: image, note and isolated answer with the editor running')
 
+    if link:
+        import vscode_link
+        assert not vscode_link.candidates()
     # Block the first model reply while the next two enter the durable queue.
     # The previous bug discarded the writer here before the first model call.
     start = len(model.inputs)
@@ -137,7 +161,7 @@ def check(exe, model, data):
     with Editor(exe) as reopened:
         def finished():
             turns = reopened.call('thread/turns/list', dict(threadId=sid, sortDirection='desc', limit=10))['data']
-            return (len(turns)==5 and all(t['status']=='completed' and t.get('completedAt') for t in turns)
+            return (len(turns)==(7 if link else 5) and all(t['status']=='completed' and t.get('completedAt') for t in turns)
                     and all(str(turns).count('closed_'+str(i))==1 for i in range(3)))
         wait(finished)
         assert not reopened.call('thread/queue/list', dict(threadId=sid))['data']
@@ -158,8 +182,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('desktop','extension'):
         parser.add_argument(name, type=lambda value: str(Path(value).resolve(strict=True)))
+    parser.add_argument('--link',action='store_true')
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='pencil-codex-') as folder:
+    with tempfile.TemporaryDirectory(prefix='pencil-codex-',dir='/tmp') as folder:
         root = Path(folder).resolve()
         home = root/'codex'
         home.mkdir()
@@ -169,7 +194,17 @@ def main():
         os.environ.clear()
         os.environ.update(HOME=str(root), CODEX_HOME=str(home), PENCIL_CODEX_BIN=args.desktop,
                           PATH='/usr/bin:/bin:/usr/sbin:/sbin', LANG='en_US.UTF-8', TMPDIR=str(root))
+        if args.link:
+            registry = root/'.vscode/extensions'
+            location = 'openai.chatgpt-isolated'
+            fake = registry/location/'bin/macos-aarch64'
+            fake.mkdir(parents=True)
+            (fake/'codex').symlink_to(args.extension)
+            (registry/'extensions.json').write_text(json.dumps([{
+                'identifier':{'id':'openai.chatgpt'}, 'relativeLocation':location}]))
+            args.extension = str(ROOT/'.pencil-link/bin/pencil-codex')
         with ThreadingHTTPServer(('127.0.0.1',0), Responses) as http:
+            http.arrivals = []
             http.inputs = []
             http.release = threading.Event()
             http.release.set()
@@ -191,7 +226,7 @@ stream_max_retries=0
 ''')
             threading.Thread(target=http.serve_forever, daemon=True).start()
             try:
-                check(args.extension, http, root/'desk')
+                check(args.extension, http, root/'desk', args.link)
             finally:
                 http.release.set()
                 http.shutdown()

@@ -14,6 +14,8 @@ import shutil
 import shlex
 import sqlite3
 import read_note
+import vscode_link
+from note_layout import Layout, compact
 from ide_threads import vscode_project
 import setup_hook
 import stat
@@ -48,7 +50,7 @@ class _RpcError(BridgeError):
 
 
 class _RPC:
-    def __init__(self, listener=None):
+    def __init__(self, listener=None, *, link=None):
         self.listener = listener
         binary = (os.environ.get('PENCIL_CODEX_BIN') or shutil.which('codex')
                   or os.environ.get('CODEX_APP_RUNTIME_CLI_PATH'))
@@ -64,11 +66,16 @@ class _RPC:
                 sock = str(default)
         except FileNotFoundError:
             pass
-        self.shared = bool(sock)
+        self.shared = bool(sock or link)
+        self.direct = self.probing = link is not None
         transport = ['proxy','--sock',sock] if sock else ['--stdio']
+        command = [binary,'app-server',*transport]
+        if link:
+            command = [str(vscode_link.PYTHON),'-I',str(Path(vscode_link.__file__).resolve()),
+                       'connect',str(link)]
         try:
             self.p = subprocess.Popen(
-                [binary,'app-server',*transport], stdin=subprocess.PIPE,
+                command, stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             )
         except OSError as exc:
@@ -135,7 +142,7 @@ class _RPC:
         self.counter += 1
         self._write({'id':self.counter,'method':method,'params':params})
         try:
-            obj = self.responses.get(timeout=100)
+            obj = self.responses.get(timeout=1.5 if self.probing else 100)
         except queue.Empty as exc:
             raise BridgeError('timeout', f'本机 Codex 未及时回应 {method}。') from exc
         if obj is None or obj.get('id') != self.counter:
@@ -174,6 +181,32 @@ class _RPC:
 
     def __exit__(self, *args):
         self.close()
+
+
+@contextmanager
+def submission_channel(thread_id):
+    """Find the current owner before dispatch. Never retransmit after yield."""
+    deadline = time.monotonic()+1.5
+    for path in vscode_link.candidates():
+        if time.monotonic()>=deadline:
+            break
+        try:
+            rpc = _RPC(link=path)
+        except BridgeError:
+            continue
+        try:
+            try:
+                loaded = rpc.call('thread/loaded/list',{})['data']
+            except (BridgeError,KeyError,TypeError):
+                continue
+            if isinstance(loaded,list) and thread_id in loaded:
+                rpc.probing = False
+                yield rpc
+                return
+        finally:
+            rpc.close()
+    with _RPC() as ordinary:
+        yield ordinary
 
 
 def _turns(rpc, thread, **params):
@@ -475,7 +508,7 @@ def _build_input(notes, question, *, summary='', round=None, messages=(), indexe
             result.append(_text_input(('\n' if indexed else '\n\n') + '\n'.join(fields)))
             result.extend(_image_inputs(images))
     if reader:
-        hint = '（末尾可加批注号）' if len(notes) > 1 else ''
+        hint = '（可加批注号，-p 段落，-s 章节）' if len(notes) > 1 else '（-p 段落，-s 章节）'
         result.append(_text_input('\n按需读原文'+hint+' '+reader))
     return result
 
@@ -704,6 +737,31 @@ class Bridge:
         messages = self.sources
         sources = {m['id']:m for m in messages}
         entries, indexed, reader = {}, {}, ''
+        numbers = {m['id']:i for i,m in enumerate(messages,1)}
+        layouts, normalized = {}, {}
+        # Nearby answers can reuse the same wording. Do not repeatedly scan
+        # an entire long session or count the user's own example as a duplicate.
+        recent = messages[-6:]
+
+        def occurrences(m, phrase):
+            # Ignore Markdown decorators when comparing the visible wording.
+            if m['id'] not in normalized:
+                normalized[m['id']] = _plain(m['text'])
+            return normalized[m['id']].count(phrase) if phrase else 0
+
+        def preview(m,ref,quote,part):
+            if question or part.get('intent'):
+                return quote
+            mid = m['id']
+            if mid not in layouts:
+                layouts[mid] = Layout(m['text'])
+            old = numbers[mid] <= len(messages)-len(recent)
+            phrase = _plain(quote)
+            duplicate = occurrences(m,phrase)>1
+            cross = not old and any(other['id']!=mid and other['role']==m['role']
+                                    and occurrences(other,phrase) for other in recent)
+            return layouts[mid].preview(ref,quote,part.get('locator') or {},
+                                        numbers[mid],old,duplicate,cross)
         labels = [n.get('index', i) for i,n in enumerate(notes,1)]
         if all(type(k) is int and 1 <= k <= 999999 for k in labels) and len(set(labels)) == len(labels):
             for label,n in zip(labels,notes):
@@ -732,8 +790,9 @@ class Bridge:
                             previews.append(quote)
                         continue
                     groups.setdefault(m['id'],[]).extend(ref['ranges'])
-                    if quote not in previews:
-                        previews.append(quote)
+                    caption = preview(m,ref,quote,part)
+                    if caption not in previews:
+                        previews.append(caption)
                 if not groups:
                     continue
                 refs, excerpts = [], []
@@ -755,7 +814,9 @@ class Bridge:
                 if question:
                     indexed[label] = ' / '.join(excerpts + unindexed)
                 else:
-                    indexed[label] = ' / '.join(previews)
+                    # Share the existing 72-character budget across targets.
+                    size = max(8,(72-3*(len(previews)-1))//len(previews))
+                    indexed[label] = ' / '.join(compact(p,size) for p in previews)
         if entries and not question:
             script = Path(read_note.__file__).resolve()
             if self.cwd and script.is_relative_to(self.cwd):
@@ -790,7 +851,7 @@ class Bridge:
                         pass  # Retain the saved quotation when history is unavailable.
                 content = self.prepare(job_id,notes,question,summary=summary,round=round)
                 state.update(digest=digest,question=question,input_version=2)
-            with _RPC() as rpc:
+            with (_RPC() if question else submission_channel(self.thread_id)) as rpc:
                 if question and not state.get('target'):
                     source = rpc.call('thread/read',{'threadId':self.thread_id})['thread']
                     child = self._fork(rpc,source)
@@ -818,6 +879,8 @@ class Bridge:
                     if not question:
                         result = {'status':'queued','mode':'main','threadId':target,
                                   'queueId':receipt['queuedSubmission']['id'],'clientId':client_id}
+                        if getattr(rpc,'direct',False) is True:
+                            result['direct'] = True
                         state['result'] = result
                         save()
                         threading.Thread(target=self._keep_consumer,args=(result,),daemon=True).start()

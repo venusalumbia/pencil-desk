@@ -18,3 +18,4 @@ https.json
 *.key
 *.p12
 *.pfx
+.pencil-link/

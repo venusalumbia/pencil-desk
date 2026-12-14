@@ -103,6 +103,7 @@ test('paired iPad selects VS Code by project, persists drafts and sends only to 
     assert.equal(response.request().postDataJSON().threadId,c)
     assert.equal(response.url().split('thread=')[1],c)
     await pad.waitForFunction(()=>!document.querySelector('#review').open)
+    await pad.getByTitle('直连 · 已入队').first().waitFor({state:'attached'})
     await pad.setViewportSize({width:820,height:1120})
     await open()
     await $('.vs-thread').first().waitFor()
