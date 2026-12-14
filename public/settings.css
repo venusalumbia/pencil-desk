@@ -4,7 +4,6 @@
 }
 #preferences-open { display:grid; place-items:center; width:42px; flex:none; }
 #preferences-open svg { width:23px; height:23px }
-#dual[hidden] + .navtabs { margin-left:auto }
 #preferences-open:hover, #preferences button:hover { background:#eaf0e8 }
 #preferences {
   padding:0; width:min(790px,95vw); max-width:none; max-height:94vh; max-height:94dvh;
@@ -27,15 +26,37 @@
 #preferences .pref-revert { font-size:13px; margin-left:auto; white-space:nowrap; padding:0 4px; min-height:36px }
 #preferences h4 { font-size:15px; margin:18px 0 6px }
 #preferences em { border-radius:7px; background:#f7ecd6; color:#77521b; font-weight:550; font-size:12px; font-style:normal; padding:3px 8px }
-#preferences label { display:flex; align-items:center; gap:16px; justify-content:space-between; border:1px solid var(--line);
+#preferences section > label, #preferences .tool-pref { display:flex; align-items:center; gap:16px; justify-content:space-between; border:1px solid var(--line);
   border-radius:13px; padding:14px 16px; font-weight:600; cursor:pointer; margin:0 0 10px; background:#fafbf6 }
+#preferences .tool-pref {display:block;cursor:default}
+#pref-mark-tool {
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;
+  margin-top:12px;padding:3px;border-radius:12px;background:#e9eef5
+}
+#pref-mark-tool label {position:relative;min-width:0}
+#pref-mark-tool input {position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+#pref-mark-tool span {
+  display:grid;place-items:center;min-height:44px;border-radius:9px;
+  font-size:14px;color:var(--muted);font-weight:500
+}
+#pref-mark-tool input:checked + span {background:var(--green);color:white;font-weight:600}
+#pref-mark-tool input:focus-visible + span {outline:2px solid var(--green);outline-offset:2px}
+#preferences .input-row {display:flex;align-items:center;gap:8px;min-height:44px}
+#preferences .input-row input[type=checkbox] {margin-left:auto}
+.input-prefs label {cursor:pointer}
+.input-children {margin:12px 0 0 14px;border-top:1px solid var(--line);padding-top:4px;font-size:14px}
+.input-children .input-row:has(input:disabled) {color:var(--muted)}
+.input-children .input-row:has(input:disabled) label, .input-children label:has(input:disabled) {cursor:default}
+#preferences #keyboard-help {display:grid;place-items:center;min-width:44px;min-height:44px;margin-left:-8px;padding:0}
+#keyboard-tip {background:var(--pale);color:var(--ink);padding:10px 12px;border-radius:10px;font-weight:400;font-size:13px;line-height:1.65}
+#keyboard-tip strong {display:block;margin-bottom:3px}
 #preferences small { display:block; color:#5d7065; margin-top:4px; font-size:13px; font-weight:400 }
-#preferences input { appearance:none; -webkit-appearance:none; display:block; margin:0; width:45px; height:27px;
+#preferences input[type=checkbox] { appearance:none; -webkit-appearance:none; display:block; margin:0; width:45px; height:27px;
   background:#87968e; flex:none; border-radius:20px; padding:3px; cursor:pointer }
-#preferences input:before { content:""; display:block; width:21px; height:21px; border-radius:50%; background:white; box-shadow:0 1px 3px #1d372a33 }
-#preferences input:checked { background:var(--green) }
-#preferences input:checked:before { transform:translateX(18px) }
-#preferences input:disabled { opacity:.55; cursor:default }
+#preferences input[type=checkbox]:before { content:""; display:block; width:21px; height:21px; border-radius:50%; background:white; box-shadow:0 1px 3px #1d372a33 }
+#preferences input[type=checkbox]:checked { background:var(--green) }
+#preferences input[type=checkbox]:checked:before { transform:translateX(18px) }
+#preferences input[type=checkbox]:disabled { opacity:.55; cursor:default }
 #preferences p, #preferences ol, .pref-risk { font-size:14px; line-height:1.7; color:#40534a; margin:6px 0 12px }
 #preferences ol { padding-left:1.45em }
 #preferences li { margin-bottom:7px; padding-left:3px }
@@ -53,10 +74,7 @@
   .pref-body { flex-direction:column; height:80dvh }
   #pref-content { padding:16px }
   .pref-head { padding:8px 12px 8px 16px }
-  .top .subbrand,.top .brandline {display:none}
 }
-@media(max-width:530px){ .top .brand {font-size:0; gap:0} }
-@media(max-width:400px){ .top .brand {display:none} #preferences-open {width:34px} .top {gap:3px} }
 
 #preferences button, #preferences label { -webkit-tap-highlight-color:transparent }
 

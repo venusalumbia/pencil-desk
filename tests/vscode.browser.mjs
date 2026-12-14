@@ -82,6 +82,7 @@ test('paired iPad selects VS Code by project, persists drafts and sends only to 
     assert.equal(await $('#summary-text').inputValue(),'C 独有的想法')
     await $('#close-summary').tap()
     await $('#mode').tap()
+    await $('#mark-tools [data-tool=auto]').tap()
     const r=await $('.pd-message-body strong').boundingBox()
     for(let i=0;i<=24;i++){
       const angle=i*Math.PI/12

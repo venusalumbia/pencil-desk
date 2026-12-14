@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <meta name="theme-color" content="#f6f7f2" />
+    <meta name="theme-color" content="#203655" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <link rel="icon" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon.png" />
@@ -15,88 +15,113 @@
     <link rel="stylesheet" href="collab.css" />
     <link rel="stylesheet" href="thread-picker.css" />
     <link rel="stylesheet" href="settings.css" />
+    <link rel="stylesheet" href="workspace.css" />
+    <link rel="stylesheet" href="layout.css" />
   </head>
   <body>
     <div id="workbench">
-      <header class="top">
-        <div class="brand"><span class="brandmark" aria-hidden="true">✎</span>擘画师</div>
-        <span class="brandline"></span><span class="subbrand">Codex 批注台</span>
-        <button type="button" role="switch" hidden id="dual" aria-checked="false" disabled>双端协作<span aria-hidden="true"></span></button>
-        <div class="navtabs" aria-label="工作视图">
-          <button id="read-tab" aria-pressed="true">对话</button
-          ><button id="sketch-tab" aria-pressed="false">草图</button>
+      <header id="classic-header" class="alternate" hidden>
+        <div class="desk-brand"><img src="icon.svg" alt="">擘画师<span>Codex 批注台</span></div>
+        <div id="classic-tabs" class="navtabs"></div>
+        <div id="classic-state"></div>
+        <div id="classic-options"></div>
+      </header>
+      <nav class="top" aria-label="工作台">
+        <div class="nav-scroll">
+          <div class="railhead">
+            <button id="desk-expand" aria-label="展开左手工作台" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M16 9l-3 3 3 3"/></svg>展开</button>
+            <button id="read-tab" aria-label="返回对话" title="擘画师 · 返回对话" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 20h8M4 16 16.7 3.3a2.8 2.8 0 0 1 4 4L8 20l-5 1zM15 5l4 4"/></svg><span>对话</span></button>
+            <button id="menu" aria-haspopup="dialog" aria-controls="directory"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.8M3 12h.8M3 18h.8"/></svg>目录</button>
+            <div id="thread-controls">
+              <button id="choose-thread" aria-label="选择对话来源" aria-haspopup="dialog" aria-expanded="false" aria-controls="thread-picker" disabled>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 15H6l-4 3V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v2M9 9h11a2 2 0 0 1 2 2v10l-4-3H9a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2Z"/></svg><span class="source-short">会话</span><span id="source-name">Codex 对话</span><svg class="source-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+                <button id="refresh-thread" type="button" title="刷新至 Mac 当前对话" aria-label="刷新至 Mac 当前对话" disabled>
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                    stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M19 16a8 8 0 0 1-14 1l-1-4"/>
+                  </svg>刷新
+                </button>
+            </div>
+          </div>
+          <div class="workbar">
+            <button id="mode" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path class="mark-icon" d="M13 20h8M4 16 16.7 3.3a2.8 2.8 0 0 1 4 4L8 20l-5 1zM15 5l4 4"/><path class="read-icon" d="M12 6C9 4 6 4 2 5V19C6 18 9 18 12 20C15 18 18 18 22 19V5C18 4 15 4 12 6V20"/><path class="pause-icon" d="M8 5v14M16 5v14"/></svg><span>批注</span></button>
+            <div id="gesture-help" hidden>
+              <div id="mark-tools" class="navtabs" role="group" aria-label="标画工具">
+                <button data-tool="line" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16"/></svg>直线</button>
+                <button data-tool="auto" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 18c2 .6 4 .6 6 0 6-1.3 8-6 6-10C19 3 10 2 5 6c-4 3-3 8 0 10m4 1a2 2 0 1 1-4 0 2 2 0 1 1 4 0M7 19q0 4 6 2"/></svg>自动识别</button>
+                <button data-tool="free" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3l15 5 3 7-6 6-7-3zM3 3l8 8m2 0a2 2 0 1 1-2 2 2 2 0 0 1 2-2m-2 8 8-8"/></svg>自由标画</button>
+              </div>
+              <div id="line-hint" role="status" hidden>横划标记上方文字，竖划标记旁边多行内容</div>
+              <div class="annotation-history" role="group" aria-label="批注操作">
+                <button id="undo-annotation" type="button" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path id="undo-path" d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></svg>撤回
+                </button>
+                <button id="redo-annotation" type="button" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#undo-path" transform="translate(24 0) scale(-1 1)"/></svg>重做
+                </button>
+              </div>
+            </div>
+            <section id="mark-dock" hidden aria-label="创建批注">
+              <button class="primary" id="create-note" aria-label="创建批注" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>创建<span class="wide-label">批注</span><span id="mark-count" hidden></span></button>
+            </section>
+            <button id="round-summary" aria-expanded="false" aria-controls="summary-editor">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h13a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM3 7h4m-4 5h4m-4 5h4m4-9h5m-5 4h5m-5 4h3"/></svg>总说明
+            </button>
+            <button id="sketch-tab" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 7 10h10zM3 14h7v7H3zM21 17.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0Z"/></svg>草图</button>
+            <button id="notes-toggle" aria-expanded="true" aria-controls="rail"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2ZM8 8h8m-8 4h5"/></svg>旁注</button>
+          </div>
         </div>
-        <span id="connection" role="status"><i></i> 正在连接</span>
+        <div class="nav-end">
+        <button type="button" role="switch" aria-label="双端协作" title="双端协作" hidden id="dual" aria-checked="false" disabled>协作<span aria-hidden="true"></span></button>
+          <button id="send-main" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10 21 3l-7 18-3-8zM11 13 21 3"/></svg><span>发送</span><b hidden></b></button>
         <button type="button" id="preferences-open" title="设置" aria-label="设置" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
             <path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h4m5 0h9"/><circle cx="9.5" cy="6" r="2.3"/><circle cx="15.5" cy="12" r="2.3"/><circle cx="9.5" cy="18" r="2.3"/>
           </svg>
         </button>
-      </header>
+        </div>
+      </nav>
+      <dialog id="directory" aria-labelledby="directory-title">
+        <header><h2 id="directory-title">对话目录</h2><button class="iconbtn" id="close-directory" aria-label="关闭目录">×</button></header>
+        <span id="connection" role="status"><i></i> 正在连接</span>
+        <div id="thread-project" hidden></div>
+        <h3 id="thread-title">Codex 对话</h3>
+        <div class="catalog-label"><span>最近对话</span><button id="outline-all" aria-expanded="false" aria-controls="outline" hidden>全部</button></div>
+        <div id="outline"></div>
+      </dialog>
       <div class="shell">
-        <aside id="rail">
-          <div class="railhead">
-            <span class="eyebrow">当前会话</span>
-            <div id="thread-controls">
-              <button id="refresh-thread" type="button" title="刷新至 Mac 当前对话" aria-label="刷新至 Mac 当前对话" disabled>
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-                  stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14-1l1 4M19 16a8 8 0 0 1-14 1l-1-4"/>
-                </svg>
-              </button>
-              <button id="choose-thread" type="button" aria-label="选择对话来源" title="选择对话来源"
-                      aria-haspopup="dialog" aria-expanded="false" aria-controls="thread-picker" disabled>
-                <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
-                  <path d="m5 8 5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </button>
+        <div id="side-panel" class="alternate" hidden>
+          <div id="side-head">
+            <div class="desk-heading">
+              <button id="desk-home" class="desk-brand" aria-label="擘画师 · 返回对话"><img src="icon.svg" alt="">擘画师</button>
+              <button id="side-collapse" aria-label="收起左手工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M16 9l-3 3 3 3"/></svg></button>
             </div>
-            <button class="close-mobile iconbtn" id="close-rail" aria-label="关闭目录">×</button>
+            <div id="side-state"></div>
+            <div class="classic-caption">当前会话<button id="side-close" aria-label="收起目录">×</button></div>
+            <div id="side-source"></div>
           </div>
-          <div id="thread-project" hidden></div>
-          <h2 id="thread-title">Codex 对话</h2>
-          <section>
-            <h3>对话目录</h3>
-            <div id="outline"></div>
-          </section>
-          <section>
-            <h3><span id="note-heading">我的批注</span> <span id="note-count">0</span></h3>
-            <div id="note-list"></div>
-          </section>
-          <div class="railfoot" id="save-state">草稿随编辑保存</div>
-        </aside>
+          <div id="side-list">
+            <div id="side-outline-head"><span id="side-outline-label">最近对话</span></div>
+          </div>
+          <div id="side-footer">
+            <button id="desk-back">← 返回对话</button>
+            <div id="desk-actions"></div>
+            <div id="desk-extras"></div>
+            <div id="desk-footer"></div>
+          </div>
+        </div>
         <main>
-          <div class="workbar">
-            <button id="menu" class="iconbtn" aria-label="查看会话目录与批注">☰</button>
-            <div class="workspace-title">
-              <span id="view-label">对话</span><span id="mode-label">阅读</span>
+          <div id="classic-controls" class="alternate" hidden>
+            <div class="classic-bar">
+              <button id="classic-menu" aria-label="会话目录与批注" aria-controls="side-panel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M16 9l-3 3 3 3"/></svg></button>
+              <div class="classic-title"><b>对话</b><span id="classic-label">阅读</span></div>
+              <div id="classic-actions"></div>
             </div>
-            <div class="actions">
-              <button class="btn" id="mode">✎ 批注模式</button
-              ><button class="btn" id="round-summary" aria-expanded="false" aria-controls="summary-editor">
-                总说明</button
-              ><button class="primary" id="send-main" disabled>发送批注</button>
-            </div>
+            <div id="classic-tools"></div>
+            <div id="classic-compact" hidden></div>
           </div>
-          <div id="handoff-status" role="status" hidden>
-            <strong></strong><span></span>
-          </div>
-          <div id="gesture-help" hidden>
-            <div id="mark-tools" class="navtabs" role="group" aria-label="标画工具">
-              <button data-tool="auto" aria-pressed="true">自动识别</button>
-              <button data-tool="line" aria-pressed="false">直线</button>
-              <button data-tool="free" aria-pressed="false">自由标画</button>
-            </div>
-            <div id="line-hint" role="status" hidden>横划标记上方文字，竖划标记旁边多行内容</div>
-            <div class="annotation-history" role="group" aria-label="批注操作">
-              <button id="undo-annotation" type="button" disabled>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path id="undo-path" d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></svg>撤回
-              </button>
-              <button id="redo-annotation" type="button" disabled>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#undo-path" transform="translate(24 0) scale(-1 1)"/></svg>重做
-              </button>
-            </div>
-          </div>
+          <div id="handoff-status" role="status" hidden><strong></strong><span></span></div>
           <div id="reader" class="reader" tabindex="-1"></div>
           <button type="button" class="btn" id="jump-latest" hidden>↓ 查看新消息</button>
           <div id="sketch" hidden>
@@ -133,11 +158,18 @@
             </div>
           </div>
         </main>
+        <aside id="rail" aria-label="旁注">
+          <header><h3><span id="note-heading">本轮批注</span><span id="note-count">0</span></h3>
+            <button id="close-rail" class="iconbtn" aria-label="收起旁注"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM15 4v16m-7-5 3-3-3-3"/></svg></button>
+          </header>
+          <div class="notes-scroll">
+            <div id="note-list"></div>
+            <button id="margin-summary" aria-controls="summary-editor">＋ 本轮总说明</button>
+            <details id="archive"><summary>历史批注</summary><div id="past-notes"></div></details>
+          </div>
+          <div class="railfoot" id="save-state">草稿随编辑保存</div>
+        </aside>
       </div>
-      <section id="mark-dock" hidden aria-label="创建批注">
-        <label>创建后展开批注<input id="auto-expand" type="checkbox" role="switch" checked /></label>
-        <button class="primary" id="create-note" disabled>创建批注<span id="mark-count" hidden></span></button>
-      </section>
       <section id="free-dock" hidden aria-label="自由标画工具">
         <div class="dw free-popover">
           <div id="free-settings" class="dw-panel" role="group" hidden></div>
@@ -265,6 +297,7 @@
         <div class="pref-body">
           <nav aria-label="设置分类">
             <button data-pref="notes" aria-pressed="true">批注习惯</button>
+            <button data-pref="layout">界面布局</button>
             <span>实验性功能</span>
             <button data-pref="desktop">桌面版加速</button>
             <button data-pref="vscode">VS Code 加速</button>
@@ -273,9 +306,52 @@
           <div id="pref-content">
             <section data-pane="notes">
               <h3>批注习惯</h3>
+              <div class="tool-pref">
+                <span id="default-tool-title">默认批注工具</span>
+                <small id="default-tool-help">下次进入批注模式时生效。临时切换工具不会改变这项设置。</small>
+                <div id="pref-mark-tool" role="radiogroup" aria-labelledby="default-tool-title" aria-describedby="default-tool-help">
+                  <label><input name="mark-default" type="radio" value="line"><span>直线</span></label>
+                  <label><input name="mark-default" type="radio" value="auto"><span>自动识别</span></label>
+                  <label><input name="mark-default" type="radio" value="free"><span>自由标画</span></label>
+                </div>
+              </div>
+              <div class="tool-pref input-prefs" role="group" aria-label="创建批注时">
+                <label class="input-row"><span>创建后自动展开批注<small>适用于直线和自动识别。双端协作时始终收起。</small></span>
+                  <input id="auto-expand" type="checkbox" role="switch" aria-label="创建后自动展开批注" checked></label>
+                <div class="input-children">
+                  <div class="input-row">
+                    <label for="create-keyboard">同时弹出键盘</label>
+                    <button type="button" id="keyboard-help" aria-label="键盘没有弹出？" aria-expanded="false" aria-controls="keyboard-tip">
+                      <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                        <circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.4 2.7c-1 .5-1.4 1.1-1.4 2.1M12 17h.01"/>
+                      </svg>
+                    </button>
+                    <input id="create-keyboard" type="checkbox" role="switch">
+                  </div>
+                  <div id="keyboard-tip" hidden>
+                    <strong>只看到手写工具栏？</strong>
+                    先用手指轻点输入框。若仍未显示软键盘，可在 iPad「设置 → Apple Pencil」关闭「随手写」后再试。这会影响其他应用的手写转文字，擘画师仍可圈画。
+                    <br>接了外接键盘时，可先断开再试。
+                  </div>
+                  <label class="input-row"><span>自动启动听写</span>
+                    <input id="create-voice" type="checkbox" role="switch" aria-describedby="voice-pref-help"></label>
+                  <small id="voice-pref-help">两项可都关闭，也可选一项。自动听写会在创建时启动麦克风，收起时停止。</small>
+                </div>
+              </div>
+              <label><span>点击批注标号时弹出键盘<small>也适用于侧栏批注。只读批注和双端协作除外。</small></span>
+                <input id="pin-keyboard" type="checkbox" role="switch" aria-label="点击批注标号时弹出键盘"></label>
               <label><span>显示操作提示<small>使用工具时短暂显示操作方法，例如如何用直线选字或标记多行。</small></span>
                 <input id="pref-hint" type="checkbox" role="switch" aria-label="显示操作提示"></label>
               <p>这些偏好适用于本浏览器里的所有对话。更换设备、浏览器或配对网址后需分别设置。</p>
+            </section>
+            <section data-pane="layout" hidden>
+              <h3>界面布局</h3>
+              <div id="layout-choices" role="radiogroup" aria-label="界面布局">
+                <label><i class="layout-mini classic" aria-hidden="true"></i><span>经典布局<small>顶部工具栏，左侧保留完整对话目录。</small></span><input type="radio" name="layout" value="classic" aria-label="经典布局"></label>
+                <label><i class="layout-mini desk" aria-hidden="true"></i><span>左手工作台<small>左侧显示最近三条提问，常用操作集中在左下方。</small></span><input type="radio" name="layout" value="desk" aria-label="左手工作台"></label>
+                <label><i class="layout-mini margin" aria-hidden="true"></i><span>页边批注<small>左侧窄工具栏，右侧批注卡片与原文对照。</small></span><input type="radio" name="layout" value="margin" aria-label="页边批注"></label>
+              </div>
+              <p>切换后立即生效，保留当前对话、草稿和批注习惯。窄屏下侧栏会收起。</p>
             </section>
             <section data-pane="desktop" hidden>
               <h3>桌面版加速 <em>实验性</em><button class="pref-revert">如何恢复 ↓</button></h3>
@@ -285,7 +361,7 @@
               <h4>如何使用</h4>
               <ol><li>打开上面的开关。已有共享后台时，发送时自动匹配，无需重新启动。</li>
                 <li>若仍走普通队列，在 Mac 打开擘画师配对页，展开「桌面版批注加速」。等回答结束，保存工作，按 ⌘Q 退出桌面版，再点「启动桌面版并尝试加速」。</li>
-                <li>打开目标对话，在 iPad 点 ⟳ 核对后发一条普通批注。回执出现「直连」才算生效。忙时仍排队，不加快模型生成。</li></ol>
+                <li>打开目标对话，在 iPad 点「刷新」核对后发一条普通批注。回执出现「直连」才算生效。忙时仍排队，不加快模型生成。</li></ol>
               <div class="pref-risk"><b>风险与开销</b>临时启动参数可能随更新失效，影响启动、插件或审批。加速期间有独立后台和管理进程。版本匹配仅代表做过隔离测试，不能保证图形界面正常。</div>
               <h4>如何恢复</h4><p>关闭开关后，新批注走普通队列。要结束共享启动，等任务完成后按 ⌘Q 退出，再从 Dock 打开。若窗口启动异常，也从 Dock 恢复。不会自动退出应用或修改全局配置。</p>
               <p>发送前检查失败会自动走普通队列。回执不明时先核对原对话，避免重复发送。</p>
@@ -298,23 +374,23 @@
               <h4>如何使用</h4>
               <ol><li>在 Mac 擘画师项目目录运行 <code>python3 vscode_link.py setup</code>，复制输出的启动器路径。需要 Python 3.10 或更高版本。</li>
               <li>等当前任务结束。用 ⌘ , 打开 VS Code 用户设置，搜索 <code>@id:chatgpt.cliExecutable</code>。记下原值再填入路径，运行 <code>Developer: Reload Window</code>。</li>
-              <li>打开上面的开关，从 ⟳ 旁的菜单选择 VS Code 对话，发送普通批注或草图，查看回执是否标有「直连」。</li></ol>
+              <li>打开上面的开关，从「会话」或当前会话标题选择 VS Code 对话，发送普通批注或草图，查看回执是否标有「直连」。</li></ol>
               <div class="pref-risk"><b>风险与开销</b>这是影响所有项目的开发选项。启动器可接触会话内容，即使关闭网页也会增加启动、内存和转发开销。更新扩展可能导致连接异常，只使用可信项目文件。</div>
               <h4>如何恢复</h4><p>关闭开关仅停止本浏览器直连。请在 VS Code 重置上述用户设置或填回原值，重新加载窗口。移动或删除项目之前务必先恢复，避免扩展无法启动。</p>
               <p>版本未验证或发送前连接失败时改用普通队列。回执不明请先核对原对话。</p>
             </section>
             <section data-pane="dual" hidden>
               <h3>双端协作 <em>可选 Hook</em><button class="pref-revert">如何恢复 ↓</button></h3>
-              <label><span>显示双端协作入口<small>在顶部显示开关。不会自动安装 Hook，也不会立即进入协作模式。</small></span>
+              <label><span>显示双端协作入口<small>在工具栏显示「协作」开关。不会自动安装 Hook，也不会立即进入协作模式。</small></span>
                 <input id="pref-dual" type="checkbox" role="switch" aria-label="显示双端协作入口"></label>
               <p id="dual-lock" hidden></p>
               <div class="pref-status"><span id="hook-state" role="status"></span><button id="inspect-hook">检测 Hook</button></div>
               <h4>如何使用</h4>
               <ol><li>在 Mac 擘画师目录运行 <code>python3 setup_hook.py install</code>。打开 Codex「设置 → Hooks」或在 CLI 输入 <code>/hooks</code>。</li>
               <li>在 <code>UserPromptSubmit</code> 中核对以 <code>pd_idle=</code> 开头的命令和脚本路径，再亲自信任并启用。命令更新后需重新审核。返回这里检测。</li>
-              <li>打开顶部「双端协作」。iPad 圈画并创建编号，Mac 按编号写说明。点「交给 Mac」，等显示「已就绪」再在同一对话发送一次。10 分钟未发送会退回草稿。</li></ol>
+              <li>打开「协作」。iPad 圈画并创建编号，Mac 按编号写说明。点「交给 Mac」，等显示「已就绪」再在同一对话发送一次。10 分钟未发送会退回草稿。</li></ol>
               <div class="pref-risk"><b>风险与开销</b>Hook 对该用户的所有 Codex 对话生效。每次提交先做 Shell 检查，空闲时单机实测中位约 5.8 毫秒，有待发资料时可能启动 Python。关闭网页后仍执行。同一对话的下一条消息可能带上待发批注，聊别的请先撤回。</div>
-              <h4>如何恢复</h4><p>就绪后、Mac 发送前可点「撤回修改」，已关联则等处理完成。关顶部开关后可隐藏入口。要停止全局检查，在 Mac 项目目录运行 <code>python3 setup_hook.py uninstall</code>，再重启 Codex。不会删除批注或其他 Hook。</p>
+              <h4>如何恢复</h4><p>就绪后、Mac 发送前可点「撤回修改」，已关联则等处理完成。关闭「协作」后可隐藏入口。要停止全局检查，在 Mac 项目目录运行 <code>python3 setup_hook.py uninstall</code>，再重启 Codex。不会删除批注或其他 Hook。</p>
             </section>
           </div>
         </div>

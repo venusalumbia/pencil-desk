@@ -1,5 +1,7 @@
+import { setupLayouts } from './layout.js'
+import { setupMargin } from './margin.js'
 import { readingParts, readingPreview } from './reading-order.js'
-import { setupScan, settings, showOperationHints, showDual, accelerators } from './settings.js'
+import { setupScan, settings, defaultMarkTool, autoExpand, creationInput, keyboardOnOpen, showOperationHints, showDual, accelerators } from './settings.js'
 import { apiURL, loadWorkspace, setupRefresh, rememberTag, readSelection } from './thread-switch.js'
 import { setupFreeTools } from './free-tools.js'
 import { reviewFree, freePayload } from './free-review.js'
@@ -180,6 +182,7 @@ function toast(str) {
   toastTimer = setTimeout(() => ($('toast').hidden = true), 4800)
 }
 function connection(yes) {
+  $('read-tab').classList.toggle('online', yes)
   $('connection').classList.toggle('online', yes)
   $('connection').lastChild.textContent = yes ? ' Mac 已连接' : ' 等待重连'
 }
@@ -348,7 +351,9 @@ async function flushDocs() {
     if (e.status === 401) gate(e.message)
   }
 }
+const margin = setupMargin($('reader'), $('rail'))
 const conversation = createConversation($('reader'), {
+  onPins: margin.pins,
   onFree: changeFree,
   onGestureChange: () => { refreshHistory(); refreshJump() },
   onMark: () => { redoStack.length = 0 },
@@ -366,9 +371,12 @@ const conversation = createConversation($('reader'), {
     createdHere.push(n.id)
     save(n.id, n)
     renderNotes()
-    if (!dual && $('auto-expand').checked) {
-      openEditor(n.id, rect)
-      if (matchMedia('(any-pointer: coarse)').matches) showTypingEntry(true)
+    if (!dual && autoExpand()) {
+      // Keep focus and microphone startup inside the Create button's user gesture.
+      const input = creationInput()
+      openEditor(n.id, rect, input === 'keyboard')
+      if (input === 'voice') commentVoice.start()
+      else if (!input && matchMedia('(any-pointer: coarse)').matches) showTypingEntry(true)
     }
     if (capture) {
       const task = capture.then((imageFields) => {
@@ -382,9 +390,8 @@ const conversation = createConversation($('reader'), {
       anchorImages.set(n.id, task)
       if (opened === n.id) renderAnchor(n)
     }
-    return () => focusDraftComment(n.id)
   },
-  onOpen: (id, rect) => opened === id ? closeEditor() : openEditor(id, rect, true),
+  onOpen: (id, rect) => opened === id ? closeEditor() : openEditor(id, rect, keyboardOnOpen()),
 })
 function annotationGroups() {
   const all = notes()
@@ -439,6 +446,15 @@ function label(n) {
   }
   return n.kind === 'question' ? '正在提问' : '提交中'
 }
+// Update just the edited card on input. Do not recompute ink or scroll the list.
+const cardText = new Map()
+function updateCardText(n) {
+  const body = cardText.get(n.id)
+  if (!body) return
+  body.textContent = n.text?.trim() || (n.photos?.length ? '附图 ' + n.photos.length + ' 张'
+    : hasDrawing(n.drawing) ? '已附手绘' : '')
+  body.hidden = !body.textContent
+}
 function renderNotes() {
   const { history, draft, round, questions } = annotationGroups()
   if (editingSummaryRound !== null && editingSummaryRound !== round) closeSummary()
@@ -447,19 +463,39 @@ function renderNotes() {
   const all = [...history.flatMap((g) => g.items), ...draft, ...questions]
   conversation.setNotes(all.filter((n) => n.anchor))
   conversation.setFreeStrokes(all.flatMap(n=>n.strokes || []))
-  $('note-count').textContent = dual ? draft.length : all.length
+  $('note-count').textContent = draft.length
   const list = $('note-list')
+  const past = $('past-notes')
   list.replaceChildren()
+  past.replaceChildren()
+  $('archive').hidden = !history.length
+  $('archive').querySelector('summary').textContent = '历史批注 · ' + history.length + ' 轮'
+  $('margin-summary').textContent = hasSummary ? '查看本轮总说明' : '＋ 本轮总说明'
+  cardText.clear()
   function addItem(n, into) {
     const btn = document.createElement('button')
     btn.className = 'railitem'
-    btn.textContent =
-      (n.kind === 'question' ? '问 ' : '') +
-      n.index +
-      '　' +
-      (n.anchor?.more ? describeAnchor(n) : n.anchor?.quote || n.text || '草图').slice(0, 35)
-    if (n.kind==='free') btn.textContent='✎　自由标画'
+    btn.dataset.noteId = n.id
+    const tag = document.createElement('span')
+    tag.className = 'card-number'
+    tag.textContent = n.kind==='free' ? '✎' : (n.kind==='question' ? '问 ' : '') + n.index
+    const quote = document.createElement('span')
+    quote.className = 'card-quote'
+    quote.textContent = n.kind==='free' ? '自由标画' : n.anchor ? describeAnchor(n) : '草图'
+    const headline = document.createElement('span')
+    headline.className = 'card-heading'
+    headline.append(tag, quote)
+    const body = document.createElement('span')
+    body.className = 'card-body'
+    cardText.set(n.id, body)
+    updateCardText(n)
+    btn.append(headline,body)
     btn.title = label(n)
+    if (related(n) || n.kind==='question') {
+      const state = document.createElement('small')
+      state.textContent = btn.title
+      btn.append(state)
+    }
     btn.onclick = () => {
       if (n.kind==='free') {
         setPage('read')
@@ -468,10 +504,10 @@ function renderNotes() {
       }
       if (n.anchor) {
         setPage('read')
-        conversation.scrollToMessage(n.anchor.messageId)
+        conversation.scrollToNote(n)
       }
       hideRail()
-      openEditor(n.id, null, true)
+      openEditor(n.id, null, keyboardOnOpen())
     }
     into.append(btn)
   }
@@ -489,10 +525,11 @@ function renderNotes() {
       section.append(details)
     }
     for (const n of entries) addItem(n, section)
-    list.append(section)
+    const target = kind === 'history-group' ? past : list
+    target.append(section)
   }
   group('第 ' + round + ' 轮 · ' + (frozen()?'已交接':'待发'), draft, 'draft-group', '')
-  if (!draft.length) list.lastChild.append(empty('尚无普通批注'))
+  if (!draft.length) list.lastChild.append(empty(dual ? '圈画后创建批注，再交给 Mac。' : '用笔圈画正文，创建的批注会出现在这里。'))
   for (const g of [...history].reverse())
     group(g.round ? '第 ' + g.round + ' 轮' : '发送记录待核对', g.items, 'history-group', g.summary)
   if (questions.length) group('问题', questions, 'question-group', '')
@@ -538,10 +575,20 @@ function refreshSend() {
   $('dual').hidden = !showDual() && !dual && !frozen()
   preferences.sync()
   const count = draft.length
-  $('send-main').textContent = count ? '发送批注 (' + count + ')' : '发送批注'
-  $('send-main').disabled = mode || !count || busy
+  const wide = !$('side-panel').hidden && !compact.matches
+  $('send-main').querySelector('span').textContent = wide ? '发送批注' : '发送'
+  const badge = $('send-main').querySelector('b')
+  badge.hidden = !count
+  badge.textContent = count || ''
+  $('mode').querySelector('span').textContent = wide ? (mode ? '返回阅读' : '批注模式') : (mode ? '阅读' : '批注')
+  $('send-main').disabled = !count || busy
   renderCollab({dual,state:handoff(),mode,page,draft,busy,checking:checking||initial,
     summary:!!summaryText().trim(),warning:handoffWarning})
+  if (wide && !dual) $('note-heading').textContent = '我的批注'
+  $('classic-label').textContent = mode ? '批注中' : '阅读'
+  $('margin-summary').hidden = $('round-summary').hidden
+  $('mode').setAttribute('aria-label',dual ? $('mode').textContent : mode ? '返回阅读' : '批注模式')
+  $('send-main').setAttribute('aria-label',dual ? $('send-main').querySelector('span').textContent : '发送批注')
 }
 function updateNote(change) {
   if (!opened) return
@@ -549,17 +596,19 @@ function updateNote(change) {
   if (!n || sealed(n)) return
   if (change.kind === 'question' && n.kind !== 'question') change.questionAt = Date.now()
   save(n.id, { ...n, ...change }, { defer: 'drawing' in change })
+  if (!('drawing' in change)) updateCardText(note(n.id))
   // Typing and ink updates do not move the arrow or its numbered pin.
-  if ('kind' in change || (!n.anchor && 'text' in change)) renderNotes()
+  if ('kind' in change) renderNotes()
 }
 function setMode(value) {
+  const entering = value && !mode
   mode = value
   conversation.setMode(mode)
   $('mode').setAttribute('aria-pressed', String(mode))
-  $('mode').textContent = mode ? '✓ 结束批注' : '✎ 批注模式'
+  $('workbench').classList.toggle('marking',mode)
   $('gesture-help').hidden = !mode || page !== 'read'
+  if (entering) chooseMarkTool(defaultMarkTool())
   if (!mode) lineHint.hidden = true
-  $('mode-label').textContent = mode ? '批注中' : '阅读'
   refreshSend()
 }
 function setPage(p) {
@@ -576,8 +625,7 @@ function setPage(p) {
   $('round-summary').hidden = p !== 'read'
   $('read-tab').setAttribute('aria-pressed', p === 'read')
   $('sketch-tab').setAttribute('aria-pressed', p === 'sketch')
-  $('view-label').textContent = p === 'read' ? '对话' : '草图'
-  $('mode-label').hidden = p !== 'read'
+  $('workbench').classList.toggle('sketching',p==='sketch')
   $('gesture-help').hidden = !mode || p !== 'read'
   if (p !== 'read') lineHint.hidden = true
   refreshHistory()
@@ -621,12 +669,16 @@ function openEditor(id, rect, focusComment = false) {
   $('editor').hidden = false
   renderEditor(true)
   positionEditor()
-  if (focusComment && (!dual || n.kind==='question')) focusDraftComment(id)
+  if (focusComment && !dual) focusDraftComment(id)
 }
 function closeEditor() {
   commentVoice.close()
   if (document.activeElement === $('comment')) $('comment').blur()
   if (opened && drawingDrafts.has(opened)) flushDrawingDrafts(true)
+  if (opened && note(opened)) {
+    updateCardText(note(opened))
+    margin.schedule()
+  }
   opened = null
   conversation.highlight(null)
   inkWidget?.destroy()
@@ -643,7 +695,7 @@ document.addEventListener('pointerdown', e => {
   outsideTap = null
   if ((!opened && editingSummaryRound === null) || !e.isPrimary || e.button !== 0 || drawingInProgress()) return
   // Leave the panel's own toggle to its click handler so it doesn't reopen.
-  if (e.target.closest(opened ? '#editor, .pd-note-pin' : '#summary-editor, #round-summary')) return
+  if (e.target.closest(opened ? '#editor, .pd-note-pin' : '#summary-editor, #round-summary, #margin-summary')) return
   outsideTap = { id: e.pointerId, note: opened, round: editingSummaryRound, x: e.clientX, y: e.clientY }
 }, true)
 function beyondTap(e) {
@@ -814,12 +866,16 @@ function renderEditor(recreate) {
 }
 function hideRail() {
   $('rail').classList.remove('open')
-  $('rail-shade').hidden = true
+  $('side-panel').classList.remove('open')
+  syncRail()
 }
 function showMainReview(viewOnly=false) {
   const { draft, round } = annotationGroups()
   const all = viewOnly ? handoff().job.refs.map(id=>draft.find(n=>n.id===id)).filter(Boolean) : draft
   if (!all.length) return
+  // Start the local write before previewing. A quick cancel + reload can
+  // otherwise race the delayed pen save and the pagehide transaction.
+  flushDrawingDrafts()
   closeSummary()
   const summary = summaryText(round).trim()
   try {
@@ -953,6 +1009,7 @@ async function sendNotes(kind, batch, meta = {}) {
     jobs.set(receipt.id, { ...receipt, created: receipt.created || Date.now() / 1000 })
     if (kind === 'batch') redoStack.length = freeUndo.length = freeRedo.length = 0
     await write(localKey('outbox:' + key), null)
+    if (kind === 'batch' && mode) setMode(false)
     if ($('review').open) $('review').close()
     toast(kind === 'question' ? '已提交问题，回答将回到这里' : '已提交，正在向主对话投递')
     if (opened) renderEditor(true)
@@ -1116,6 +1173,8 @@ function present(data) {
   messages = data.messages || []
   const title = data.title || '当前 Codex 会话'
   $('thread-title').textContent = title
+  $('source-name').textContent = $('source-name').title = title
+  $('menu').title = '对话目录 · ' + title
   $('thread-project').hidden = !data.vscodeProject
   $('thread-project').textContent = data.vscodeProject ? 'VS Code · '+data.vscodeProject : ''
   $('thread-controls').classList.toggle('on-vscode',!!data.vscodeProject)
@@ -1123,23 +1182,7 @@ function present(data) {
   if (previous && previous !== messages.at(-1)?.id)
     unseen = messages.some(m => m.id === previous) ? messages.at(-1)?.id : null
   refreshJump()
-  const list = $('outline')
-  list.replaceChildren()
-  const userMessages = messages.filter((m) => m.role === 'user')
-  for (const m of userMessages.slice(-12)) {
-    const btn = document.createElement('button')
-    btn.className = 'railitem'
-    btn.textContent = (m.text?.split('# My request:').at(-1) || '图片')
-      .replace(/^#+\s*/, '')
-      .trim()
-      .slice(0, 80)
-    btn.onclick = () => {
-      setPage('read')
-      conversation.scrollToMessage(m.id)
-    }
-    list.append(btn)
-  }
-  if (!userMessages.length) list.append(empty('等待对话内容'))
+  if ($('directory').open || !$('side-panel').hidden) renderOutline()
   if (firstPaint && messages.length) {
     firstPaint = false
     let view
@@ -1398,7 +1441,6 @@ async function start() {
       live = { threadId: old }
     }
     thread = live.threadId
-    $('auto-expand').checked = localStorage.getItem('pencil.autoExpand') !== 'off'
     prefix = 'doc:' + thread + ':'
     rememberThread()
     for (const [id, r] of await entries(prefix)) docs.set(id, r)
@@ -1453,27 +1495,32 @@ $('sketch-tab').onclick = () => setPage('sketch')
 const lineHint = $('line-hint')
 lineHint.onanimationend = () => { lineHint.hidden = true }
 const freeTools = setupFreeTools($('free-dock'), conversation)
-conversation.setTool('auto')
-for (const button of $('mark-tools').querySelectorAll('button')) {
-  button.onclick = () => {
-    if (conversation.drawing()) return
-    freeMode=button.dataset.tool==='free'
-    if (freeMode) {
-      closeEditor()
-      freeTools.choose('pen')
-    } else {
-      freeTools.close()
-      conversation.setTool(button.dataset.tool)
-    }
-    refreshHistory()
-    lineHint.hidden = button.dataset.tool !== 'line' || !showOperationHints()
-    if (!lineHint.hidden) {
-      for (const animation of lineHint.getAnimations()) animation.currentTime = 0
-    }
-    for (const tool of $('mark-tools').children) tool.setAttribute('aria-pressed',String(tool===button))
+function chooseMarkTool(name) {
+  if (conversation.drawing()) return
+  freeMode = name === 'free'
+  if (freeMode) {
+    closeEditor()
+    freeTools.choose('pen')
+  } else {
+    freeTools.close()
+    conversation.setTool(name)
   }
+  lineHint.hidden = name !== 'line' || !showOperationHints()
+  if (!lineHint.hidden) {
+    for (const animation of lineHint.getAnimations()) animation.currentTime = 0
+  }
+  for (const tool of $('mark-tools').children)
+    tool.setAttribute('aria-pressed', String(tool.dataset.tool === name))
+  refreshHistory()
 }
-$('auto-expand').onchange = () => localStorage.setItem('pencil.autoExpand',$('auto-expand').checked?'on':'off')
+for (const button of $('mark-tools').querySelectorAll('button'))
+  button.onclick = () => chooseMarkTool(button.dataset.tool)
+function unfinishedMark() {
+  if (!conversation.hasGesture()) return false
+  if (freeMode && conversation.count()) chooseMarkTool('line')
+  toast('还有未创建的普通批注，请先创建批注或撤回')
+  return true
+}
 $('create-note').onclick = () => conversation.createNote()
 $('dual').onclick=()=>{
   const problem=checkActions()
@@ -1489,10 +1536,7 @@ $('skip-hook').onclick=()=>{
 $('mode').onclick = () => {
   if (dual && handoff().ready) return showMainReview(true)
   if (frozen()) return
-  if (mode && conversation.hasGesture()) {
-    if (freeMode && conversation.count()) $('mark-tools').querySelector('[data-tool=auto]').click()
-    return toast('还有未创建的普通批注，请先创建批注或撤回')
-  }
+  if (mode && unfinishedMark()) return
   setMode(!mode)
   if (!mode) closeEditor()
 }
@@ -1503,12 +1547,19 @@ $('summary-text').oninput = () => {
   const text = $('summary-text').value
   save(summaryKey(editingSummaryRound), { type: 'summary', text })
   $('round-summary').classList.toggle('has-summary', !!text.trim())
+  $('margin-summary').textContent = text.trim() ? '查看本轮总说明' : '＋ 本轮总说明'
 }
 $('summary-editor').onkeydown = (e) => {
   if (e.key === 'Escape') closeSummary()
 }
 $('send-main').onclick = () => {
-  if (!dual) return showMainReview()
+  if (!dual) {
+    if (unfinishedMark()) return
+    const problem = checkActions()
+    if (problem) return toast(problem)
+    if (opened) closeEditor()
+    return showMainReview()
+  }
   const state=handoff()
   if (state.ready) return transfer()
   if (state.done) {
@@ -1620,12 +1671,86 @@ $('attach-sketch').onclick = () => {
   }
   openEditor(id, null)
 }
-$('menu').onclick = () => {
-  $('rail').classList.add('open')
-  $('rail-shade').hidden = false
+function renderOutline() {
+  const list = $('outline')
+  list.replaceChildren()
+  const userMessages = messages.filter((m) => m.role === 'user')
+  $('outline-all').hidden = userMessages.length <= 3
+  const expanded = $('outline-all').getAttribute('aria-expanded') === 'true'
+  for (const m of (expanded ? userMessages : userMessages.slice(-3)).reverse()) {
+    const btn = document.createElement('button')
+    btn.className = 'railitem'
+    btn.textContent = (m.text?.split('# My request:').at(-1) || '图片')
+      .replace(/^#+\s*/, '')
+      .trim()
+      .slice(0, 80)
+    btn.onclick = () => {
+      setPage('read')
+      conversation.scrollToMessage(m.id)
+      $('directory').close()
+    }
+    list.append(btn)
+  }
+  if (!userMessages.length) list.append(empty('等待对话内容'))
 }
-$('close-rail').onclick = hideRail
+const directory = $('directory')
+$('menu').onclick = () => {
+  hideRail()
+  $('outline-all').setAttribute('aria-expanded','false')
+  $('outline-all').textContent = '全部'
+  renderOutline()
+  directory.showModal()
+  directory.scrollTop = 0
+}
+$('outline-all').onclick = () => {
+  const show = $('outline-all').getAttribute('aria-expanded') !== 'true'
+  $('outline-all').setAttribute('aria-expanded',String(show))
+  $('outline-all').textContent = show ? '收起' : '全部'
+  renderOutline()
+}
+$('close-directory').onclick = () => directory.close()
+directory.onclick = e => {
+  if (e.target !== directory) return
+  const r=directory.getBoundingClientRect()
+  if (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom) directory.close()
+}
+const compact = matchMedia('(max-width: 709px)')
+function syncRail() {
+  const classic = document.documentElement.dataset.surface === 'classic'
+  const visible = compact.matches
+    ? $(classic ? 'side-panel' : 'rail').classList.contains('open')
+    : !$('workbench').classList.contains('no-notes')
+  $('classic-menu').setAttribute('aria-expanded',String(visible))
+  $('notes-toggle').setAttribute('aria-expanded',String(visible))
+  $('rail-shade').hidden = !compact.matches || !visible
+}
+function toggleRail() {
+  if (compact.matches) $('rail').classList.toggle('open')
+  else {
+    const view = page==='read' ? conversation.captureView() : null
+    const collapsed = $('workbench').classList.toggle('no-notes')
+    conversation.restoreView(view)
+    localStorage.setItem('pencil.marginCollapsed',collapsed?'yes':'no')
+  }
+  syncRail()
+}
+$('workbench').classList.toggle('no-notes',localStorage.getItem('pencil.marginCollapsed')==='yes')
+syncRail()
+$('classic-menu').onclick = () => {
+  $('side-panel').classList.toggle('open')
+  syncRail()
+}
+$('side-close').onclick = hideRail
+$('desk-home').onclick = $('desk-back').onclick = () => setPage('read')
+$('notes-toggle').onclick = $('close-rail').onclick = toggleRail
 $('rail-shade').onclick = hideRail
+$('margin-summary').onclick = () => {
+  hideRail()
+  $('round-summary').click()
+}
+document.addEventListener('keydown', e => {
+  if (e.key==='Escape' && !$('rail-shade').hidden) hideRail()
+})
 let scrollTimer
 function keepView() {
   if (!initial && page === 'read' && messages.length) {
@@ -1671,4 +1796,20 @@ setupScan(async code => {
   toast('配对成功')
 })
 const preferences = settings({request, refresh:refreshSend, collaboration:()=>dual || frozen(), frozen})
+setupLayouts({
+  compact,
+  capture: () => page === 'read' ? conversation.captureView() : null,
+  restore(view) {
+    conversation.restoreView(view)
+    margin.schedule()
+  },
+  outline: renderOutline,
+  refresh() { syncRail(); refreshSend() },
+  closeOverlays() {
+    flushDrawingDrafts()
+    hideRail()
+    directory.close()
+    freeTools.close()
+  }
+})
 start()

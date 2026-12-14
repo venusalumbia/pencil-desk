@@ -1,6 +1,19 @@
 // These preferences apply to this browser only. No switch edits the host's tools.
 const $ = id => document.getElementById(id)
 const enabled = key => localStorage.getItem('pencil.'+key) === 'on'
+const markToolKey = 'pencil.defaultMarkTool'
+export function defaultMarkTool() {
+  const saved = localStorage.getItem(markToolKey)
+  return ['line', 'auto', 'free'].includes(saved) ? saved : 'line'
+}
+export const autoExpand = () => localStorage.getItem('pencil.autoExpand') !== 'off'
+// A single value keeps keyboard and dictation mutually exclusive across tabs.
+const creationKey = 'pencil.creationInput'
+export function creationInput() {
+  const value = localStorage.getItem(creationKey)
+  return autoExpand() && (value === 'keyboard' || value === 'voice') ? value : ''
+}
+export const keyboardOnOpen = () => enabled('keyboardOnOpen')
 export const showOperationHints = () =>
   (localStorage.getItem('pencil.operationHints') ?? localStorage.getItem('pencil.lineHint')) !== 'off'
 export const showDual = () => enabled('showDual') ||
@@ -9,17 +22,32 @@ export const accelerators = () => ['desktop','vscode'].filter(key => enabled('fa
 
 export function settings({request, refresh, collaboration, frozen}) {
   const dialog = $('preferences')
+  const markChoices = $('pref-mark-tool').querySelectorAll('input')
   const sections = [...dialog.querySelectorAll('[data-pane]')]
   const menu = [...dialog.querySelectorAll('[data-pref]')]
   let revision = 0
   const persist = (key, value) => localStorage.setItem('pencil.'+key, value ? 'on' : 'off')
+  const inputs = {keyboard: $('create-keyboard'), voice: $('create-voice')}
+  function syncInput() {
+    const expand = autoExpand()
+    const selected = creationInput()
+    $('auto-expand').checked = expand
+    for (const [name, control] of Object.entries(inputs)) {
+      control.disabled = !expand
+      control.checked = selected === name
+    }
+    $('pin-keyboard').checked = keyboardOnOpen()
+  }
   function sync() {
+    const tool = defaultMarkTool()
+    for (const choice of markChoices) choice.checked = choice.value === tool
+    syncInput()
     $('pref-hint').checked = showOperationHints()
     $('pref-dual').checked = showDual() || collaboration()
     $('pref-dual').disabled = collaboration()
     $('dual-lock').hidden = !collaboration()
-    $('dual-lock').textContent = frozen() ? '请先撤回交接或等本轮处理完成，再关闭顶部协作开关。'
-      : '请先关闭顶部的「双端协作」，再隐藏入口。'
+    $('dual-lock').textContent = frozen() ? '请先撤回交接或等本轮处理完成，再关闭「协作」开关。'
+      : '请先关闭「协作」，再隐藏入口。'
     for (const key of ['desktop','vscode']) $('pref-'+key).checked = enabled('fast.'+key)
   }
   async function inspect() {
@@ -65,6 +93,27 @@ export function settings({request, refresh, collaboration, frozen}) {
   for (const button of dialog.querySelectorAll('.pref-revert')) {
     button.onclick = () => { $('pref-content').scrollTop = $('pref-content').scrollHeight }
   }
+  for (const choice of markChoices)
+    choice.onchange = () => localStorage.setItem(markToolKey, choice.value)
+  $('auto-expand').onchange = e => {
+    if (!e.target.checked) localStorage.removeItem(creationKey)
+    persist('autoExpand',e.target.checked)
+    syncInput()
+  }
+  for (const [name, control] of Object.entries(inputs)) {
+    control.onchange = () => {
+      if (autoExpand() && control.checked) localStorage.setItem(creationKey, name)
+      else localStorage.removeItem(creationKey)
+      syncInput()
+    }
+  }
+  $('pin-keyboard').onchange = e => persist('keyboardOnOpen', e.target.checked)
+  function keyboardHelp(show) {
+    $('keyboard-tip').hidden = !show
+    $('keyboard-help').setAttribute('aria-expanded', String(show))
+  }
+  $('keyboard-help').onclick = () => keyboardHelp($('keyboard-tip').hidden)
+  dialog.addEventListener('close', () => keyboardHelp(false))
   $('pref-hint').onchange = e => {
     persist('operationHints',e.target.checked)
     if (!e.target.checked) $('line-hint').hidden = true
@@ -86,7 +135,7 @@ export function settings({request, refresh, collaboration, frozen}) {
     $('hook-state').textContent = '正在检测…'
     try {
       const state = await request('collab')
-      $('hook-state').textContent = state.ready ? (collaboration() ? 'Hook 已就绪 · 协作中' : 'Hook 已就绪 · 请从顶部开关进入协作') :
+      $('hook-state').textContent = state.ready ? (collaboration() ? 'Hook 已就绪 · 协作中' : 'Hook 已就绪 · 请点「协作」') :
         state.message || '未就绪，请按下方步骤核对。'
     } catch {
       $('hook-state').textContent = '未能检测，请检查与 Mac 的连接。'

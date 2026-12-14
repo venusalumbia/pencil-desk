@@ -24,13 +24,13 @@ export function setupPicker(run, request) {
   const rows = new Map()
   function position() {
     if (!dialog.open) return
-    const box = $('thread-controls').getBoundingClientRect()
+    const box = toggle.getBoundingClientRect()
     const screen = window.visualViewport
     const left = screen?.offsetLeft || 0, top = screen?.offsetTop || 0
     const width = screen?.width || innerWidth, height = screen?.height || innerHeight
-    const y = Math.max(top+8,Math.min(box.bottom+6,top+height-312))
+    const y = Math.max(top+8,Math.min(box.top,top+height-312))
     dialog.style.top = y+'px'
-    dialog.style.left = Math.max(left+10,Math.min(box.left,left+width-dialog.offsetWidth-10))+'px'
+    dialog.style.left = Math.max(left+10,Math.min(box.right+14,left+width-dialog.offsetWidth-10))+'px'
     dialog.style.maxHeight = Math.max(120,top+height-y-12)+'px'
   }
   function view(inEditor) {

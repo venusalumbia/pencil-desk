@@ -658,7 +658,7 @@ function visiblePath(points) {
 
 export function createConversation(
   container,
-  { onCreate = () => {}, onOpen = () => {}, onStatus = () => {},
+  { onCreate = () => {}, onOpen = () => {}, onStatus = () => {}, onPins = () => {},
     onGestureChange = () => {}, onMark = () => {}, onFree = () => {} } = {}
 ) {
   const thread = make('div', 'pd-thread'),
@@ -722,6 +722,7 @@ export function createConversation(
       savedDirty = false
       const rendered = document.createDocumentFragment(),
         pins = document.createDocumentFragment()
+      const positions = new Map()
       const place = pinLayout(origin,items)
       for (const note of notes) {
         const g = currentGeometry(note)
@@ -786,6 +787,7 @@ export function createConversation(
             )
           )
         }
+        positions.set(note.id, y)
         pin.style.left = x + 'px'
         pin.style.top = y + 'px'
         pin.addEventListener('click', () => onOpen(note.id, pin.getBoundingClientRect()))
@@ -793,6 +795,7 @@ export function createConversation(
       }
       savedInk.replaceChildren(rendered)
       buttons.replaceChildren(pins)
+      onPins(positions)
     }
     if (freeDirty) {
       freeDirty = false
@@ -941,7 +944,7 @@ export function createConversation(
         observer.observe(article)
       }
       item.article.dataset.role = m.role
-      item.head.textContent = m.role === 'user' ? '你' : '助手'
+      item.head.textContent = m.role === 'user' ? '你' : 'Codex'
       if (item.article !== messagesEl.children[index])
         messagesEl.insertBefore(item.article, messagesEl.children[index] || null)
       item.sourceVersion = m.sourceVersion
@@ -1499,6 +1502,15 @@ export function createConversation(
         finger = null
         cancel()
       }
+    },
+    scrollToNote(note) {
+      const geometry = currentGeometry(note)
+      if (!geometry) return this.scrollToMessage(note.anchor.messageId)
+      const target = geometry.shapes[0]?.[0] || geometry.endpoint
+      const view = container.getBoundingClientRect()
+      if (target.y < view.top + 48 || target.y > view.bottom - 48)
+        container.scrollTop += target.y - view.top - view.height * .32
+      schedule()
     },
     scrollToMessage(id) {
       const item = items.get(id)

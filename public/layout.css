@@ -1,0 +1,223 @@
+/* Settings */
+#layout-choices {display:grid; gap:12px}
+#layout-choices label {position:relative;display:flex;align-items:center;gap:18px;cursor:pointer;padding:16px;
+  background:var(--paper);border-radius:15px;border:1px solid var(--line);font-size:16px;font-weight:600}
+#layout-choices label:has(input:checked) {background:var(--pale);border-color:var(--green);box-shadow:0 0 0 1px var(--green)}
+#layout-choices input {appearance:auto;accent-color:var(--green);width:20px;height:20px;margin:0 0 0 auto;flex:none}
+#layout-choices small {font-weight:400;color:var(--muted)}
+.layout-mini {position:relative;flex:none;width:116px;aspect-ratio:1.48;border-radius:7px;overflow:hidden;
+  border:1px solid #cad6d1;background:linear-gradient(90deg,#eef3eb 26%,white 26%)}
+.layout-mini:before,.layout-mini:after {content:"";position:absolute;display:block}
+.layout-mini:before {top:21%;left:33%;width:58%;height:59%;background:repeating-linear-gradient(#bac6c6 0 3px,transparent 3px 9px)}
+.layout-mini.classic:after {inset:0 0 auto;height:15%;background:#e2eae0;border-bottom:1px solid #cbd7c7;box-shadow:32px 9px 0 -2px #f4f6ed}
+.layout-mini.classic:before {top:36%;height:47%}
+.layout-mini.desk:after {left:4%;bottom:10%;height:11%;width:18%;border-radius:2px;background:#256350;box-shadow:0 -33px #ccded4,0 -45px #ccded4}
+.layout-mini.margin {background:linear-gradient(90deg,#203655 9%,white 9% 73%,#edf1f6 73%)}
+.layout-mini.margin:before {left:15%;width:51%}
+.layout-mini.margin:after {right:4%;top:21%;width:19%;height:16%;background:white;border-radius:3px;box-shadow:0 24px white;border-left:2px solid #d77c57}
+@media(max-width:690px) {
+  #layout-choices label{gap:10px;padding:12px;font-size:14px}
+  .layout-mini{width:clamp(62px,20vw,98px)}
+  #preferences nav button{padding-inline:1px;white-space:normal;line-height:1.3}
+}
+
+/* The classic and workbench views share a left-hand directory. */
+.top :is(#source-name,.source-arrow,.wide-label),
+#workbench:has(#gate:not([hidden])) .alternate,
+.sketch-expanded #workbench .alternate {display:none}
+:root:is([data-layout=classic],[data-layout=desk]) {
+  --paper:#fffefa;--ink:#1d2e27;--muted:#61756b;--green:#185944;
+  --line:#dbe4db;--pale:#dfede5;--mist:#f0f4ee;--nav:#1b483b;
+}
+.alternate {-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.alternate svg {flex:none;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.alternate :where(button:not(.railitem,.free-colors button,.dw button)) {
+  display:flex;align-items:center;justify-content:center;background:transparent;white-space:nowrap;
+  border:0;gap:7px;border-radius:10px;padding:0 10px;min-height:42px;touch-action:manipulation;font-size:14px
+}
+.alternate :where(button:enabled:active,button:focus-visible) {background:var(--pale)}
+.alternate #mode path {display:none}
+.alternate #mode[aria-pressed=false] .mark-icon {display:block}
+.alternate #line-hint {position:fixed;top:max(14px,env(safe-area-inset-top));z-index:12}
+.alternate #preferences-open {color:var(--green);padding:0}
+.alternate #send-main b,.alternate #mark-count {
+  min-width:20px;padding:3px;background:var(--pale);color:var(--green);font:600 12px/1.2 system-ui;border-radius:7px
+}
+.alternate #create-note,.alternate #mode,.alternate #send-main {
+  border:1px solid var(--green);background:var(--green);color:white;font-weight:600
+}
+.alternate #create-note {width:100%;gap:0;min-height:46px;font-size:15px}
+.alternate #create-note :is(svg,#mark-count) {margin:0 6px}
+.alternate #mode[aria-pressed=true],.alternate #round-summary,#desk-extras #sketch-tab,#desk-back {
+  background:white;border:1px solid var(--line);color:var(--ink);font-weight:500
+}
+.alternate #round-summary[aria-expanded=true] {background:var(--pale);color:var(--green)}
+#side-panel {
+  display:flex;flex:none;flex-direction:column;min-height:0;overflow:auto;
+  width:calc(clamp(228px,25vw,286px) + env(safe-area-inset-left));
+  padding:max(16px,env(safe-area-inset-top)) 16px max(9px,env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  background:var(--mist);border-right:1px solid var(--line);scrollbar-width:thin
+}
+#side-head {padding-bottom:10px;border-bottom:1px solid var(--line)}
+.desk-heading,.desk-brand,.classic-caption,#side-outline-head,#side-panel #thread-controls,#desk-footer {
+  display:flex;align-items:center;justify-content:space-between
+}
+.desk-heading {margin-bottom:15px}
+.desk-brand {font-size:19px;font-weight:650;gap:10px;letter-spacing:1px;padding:0}
+.desk-brand img {width:34px;border-radius:10px}
+#side-collapse,#side-close,#classic-menu {color:var(--muted);width:42px;padding:0}
+#side-collapse,#side-close {margin-right:-7px}
+#side-panel #thread-project {font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);margin-top:5px}
+#side-panel #choose-thread {min-width:0;justify-content:flex-start;gap:4px;padding:0;font-size:16px;font-weight:600}
+#side-panel #choose-thread :is(svg:first-child,.source-short) {display:none}
+#side-panel .source-arrow {width:16px;color:var(--muted)}
+#source-name {overflow:hidden;text-overflow:ellipsis}
+#side-panel #refresh-thread {font-size:0;color:var(--muted);width:42px;flex:none;padding:0;gap:0;margin-right:-6px}
+#side-panel #refresh-thread svg {width:17px}
+#side-list {container-type:size;flex:1 1 0;min-height:84px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#side-outline-head,#side-panel #rail header {min-height:45px;padding:3px}
+#side-outline-head,#side-panel #rail h3,.classic-caption {font-size:13px;font-weight:550;color:var(--muted)}
+#side-panel #outline-all {font-size:12px;font-weight:400;gap:4px;padding:0 2px 0 8px;min-height:39px}
+#side-panel #outline-all:after {content:"";width:6px;height:6px;transform:rotate(45deg);border:solid currentColor;border-width:1.5px 1.5px 0 0}
+#side-panel #outline-all[aria-expanded=true]:after {transform:rotate(-45deg)}
+#side-panel #outline {padding-bottom:10px;max-height:32dvh;overflow:auto;scrollbar-width:thin}
+/* Keep all three recent titles in view above the tools on iPad landscape.
+   Notes remain accessible by scrolling the same list. */
+@container (max-height:240px) {
+  [data-surface=desk] #side-panel #outline {min-height:calc(100cqh - 45px);max-height:none}
+  [data-surface=desk] #side-panel #outline .railitem {min-height:clamp(34px,calc((100cqh - 50px) / 3),44px);padding-block:5px}
+  [data-surface=desk] #side-panel #outline {padding-bottom:5px}
+}
+#side-panel #outline .railitem,#side-panel #rail .railitem {
+  padding:8px 9px;font-size:14px;border:0;margin:0;min-height:40px;box-shadow:none;border-radius:10px;background:none
+}
+#side-panel #outline .railitem:before {
+  content:"";display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:9px;
+  background:currentColor;opacity:.85;
+  --bubble:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='black' stroke-width='1.2' stroke-linejoin='round'%3E%3Cpath d='M2 14.5V3.2Q2 1.8 3.4 1.8H13Q14.2 1.8 14.2 3.2V11Q14.2 12.2 13 12.2H5Z'/%3E%3C/svg%3E");
+  -webkit-mask:var(--bubble);mask:var(--bubble)
+}
+#side-panel #outline .railitem:first-child,#side-panel .railitem:is(:hover,:focus-visible) {background:var(--pale);color:var(--green);font-weight:600}
+#workbench #side-list #rail {display:flex;width:auto;overflow:visible;background:transparent;border:0;border-top:1px solid var(--line);padding:5px 0 0}
+#side-list .notes-scroll {flex:auto;overflow:visible;padding:0}
+#side-panel #rail .railitem {margin-top:0!important}
+#side-panel .card-heading {color:var(--ink);font-weight:400;align-items:center}
+#side-panel .card-quote {display:block;white-space:nowrap;text-overflow:ellipsis}
+#side-panel #rail :is(.card-body,.railitem small,#close-rail),#side-panel #margin-summary {display:none}
+#side-panel #rail .note-group h4 {margin:0 3px 3px}
+#side-panel #rail .railfoot {padding:10px 3px}
+#side-panel #archive {margin-top:10px}
+#side-panel #archive>summary {padding:12px 3px}
+#side-footer {flex:none}
+#workbench #side-footer #free-dock {position:relative;inset:auto;width:100%;box-shadow:none;padding:5px}
+#side-footer #free-dock .free-popover {width:100%;right:0;max-height:45dvh;overflow:auto}
+#side-footer #free-dock small {display:none}
+
+/* Left-hand workbench */
+[data-surface=desk] .classic-caption,#side-close,#classic-menu,
+#workbench:not(.sketching) #desk-back,#workbench.sketching #desk-extras {display:none}
+#desk-actions,#desk-extras {margin-bottom:10px}
+#desk-back {margin-bottom:8px}
+.alternate #round-summary.has-summary:after {content:"";width:6px;height:6px;border-radius:50%;background:var(--green)}
+[data-surface=classic] .sketching .classic-title,[data-surface=classic] .sketching #classic-actions {display:none}
+@media(min-width:710px) {
+  [data-surface=classic] .sketching #classic-controls {display:none}
+}
+#desk-actions #mode,#desk-back {width:100%;min-height:48px;font-size:15px}
+#desk-actions #mode[aria-pressed=true] {min-height:40px;font-size:14px}
+#desk-actions #gesture-help {margin-top:7px}
+#desk-actions #mark-tools {display:grid;border:0;background:none;padding:0}
+#desk-actions #mark-tools button {
+  justify-content:flex-start;padding:0 14px;gap:13px;min-height:42px;box-shadow:none;color:var(--ink)
+}
+#desk-actions #mark-tools button[aria-pressed=true] {color:var(--green);background:var(--pale)}
+#desk-actions .annotation-history {margin:3px 0}
+#desk-actions .annotation-history button {flex:1}
+#desk-extras {display:flex;gap:8px}
+#desk-extras button {flex:1}
+#desk-footer {border-top:1px solid var(--line);padding-top:6px;margin:0 -4px}
+#desk-footer #send-main {background:none;border:0;color:var(--green);padding:0 4px;gap:5px;margin-left:auto;font-size:15px}
+#desk-footer #dual {padding:0 3px;gap:4px;font-size:13px}
+#desk-footer #dual span {width:31px}
+#desk-footer:has(#dual:not([hidden])) #send-main svg {display:none}
+#workbench.marking:not(.dual) #desk-extras #sketch-tab {display:none}
+#workbench.marking #desk-actions {margin:8px 0}
+#workbench.marking #desk-extras {margin-bottom:6px}
+@media(max-height:730px) {
+  .marking .desk-heading {margin-bottom:3px}
+  .marking #side-panel {padding-block:6px}
+  .marking #desk-actions #mark-tools {display:flex}
+  .marking #desk-actions #mark-tools button {flex:1;justify-content:center;padding:0;gap:0;white-space:nowrap;font-size:13px}
+  .marking #desk-actions #mark-tools svg {display:none}
+}
+
+/* Classic top bars, with the original actions in reach above the reader. */
+[data-surface=classic] #workbench {flex-direction:column}
+[data-surface=classic] #side-panel {background:#f6f7ee}
+[data-surface=classic] :is(.desk-heading,#desk-actions,#desk-extras,#desk-footer,#desk-back) {display:none}
+[data-surface=classic] #source-name {font-size:18px}
+[data-surface=classic] #outline {max-height:42dvh}
+[data-surface=classic] #outline .railitem:before {display:none}
+[data-surface=classic] #side-footer:not(:empty) {margin-top:10px}
+#classic-header,.classic-bar,#classic-actions,#classic-options,.classic-title,#classic-tabs,#classic-tools #gesture-help {
+  display:flex;align-items:center;gap:10px
+}
+#classic-header {
+  padding:max(10px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) 10px max(18px,env(safe-area-inset-left));
+  background:#fafbf6;border-bottom:1px solid var(--line);justify-content:space-between
+}
+#classic-header .desk-brand {font-size:21px}
+#classic-header .desk-brand span {font-size:13px;font-weight:400;color:var(--muted);border-left:1px solid var(--line);padding-left:14px;letter-spacing:0}
+#classic-state {margin-left:auto}
+#classic-tabs {margin-left:12px;gap:2px}
+#classic-tabs button {min-height:37px;padding:0 22px}
+#classic-tabs svg {display:none}
+#classic-controls {border-bottom:1px solid var(--line);background:var(--paper)}
+.classic-bar {min-height:62px;padding:8px clamp(12px,2vw,30px)}
+.classic-title {font-size:18px;white-space:nowrap}
+#classic-label {font-size:13px;color:var(--muted)}
+#classic-actions {margin-left:auto}
+#classic-actions button {padding-inline:14px}
+#classic-actions #send-main:disabled {border-color:var(--line);background:var(--mist);color:var(--ink)}
+#classic-tools #gesture-help {border-top:1px solid var(--line);background:var(--mist);padding:5px 14px;justify-content:space-between}
+#classic-tools #mark-tools {border:0;padding:0;background:none}
+#classic-tools #mark-tools button {padding:0 12px}
+#classic-compact #mark-dock {padding:0 8px 6px;background:var(--mist)}
+#classic-compact #create-note {min-height:40px}
+@media(max-width:920px) {
+  #classic-header .desk-brand span,#classic-label {display:none}
+  #classic-tools .annotation-history button {font-size:0;gap:0;padding:0;border:0}
+  #classic-actions button {padding-inline:10px}
+  #classic-tools .annotation-history button {width:40px}
+  #classic-tools #mark-tools button {padding-inline:8px}
+  #classic-tools #gesture-help {padding-inline:8px;gap:2px}
+}
+@media(max-width:709px) {
+  #classic-menu,#side-close {display:flex}
+  #side-close {font-size:24px}
+  [data-surface=classic] #side-panel {position:fixed;inset:0 auto 0 0;z-index:10;width:min(84vw,310px);box-shadow:5px 0 25px #20365523}
+  [data-surface=classic] #side-panel:not(.open) {display:none}
+  #classic-header {gap:4px;padding:5px 9px;padding-top:max(5px,env(safe-area-inset-top))}
+  #classic-header .desk-brand {font-size:16px;gap:6px}
+  #classic-header .desk-brand img {width:27px}
+  .classic-bar {min-height:50px;gap:3px;padding:5px}
+  #classic-tabs {margin:0}
+  #classic-tabs button {padding:0 13px}
+  #classic-actions,#classic-options {gap:5px}
+  #classic-actions button {min-height:40px;padding-inline:10px}
+  #classic-state,.classic-title,#classic-tools #mark-tools svg {display:none}
+  .sketching .classic-bar:after {content:"草图";font-weight:600}
+  .alternate #round-summary.has-summary:after {display:none}
+  #classic-tools #mark-tools button {padding:0 9px;font-size:13px}
+}
+@media(max-width:460px) {
+  #classic-header .desk-brand {font-size:0;gap:0}
+  #classic-options #dual {padding:0 2px}
+  #classic-actions button {padding-inline:8px;gap:4px}
+  #classic-tools .annotation-history button {width:36px}
+}
+@media(max-width:380px) {
+  #classic-actions svg {display:none}
+  #classic-tools #mark-tools button {padding-inline:6px}
+  #classic-tabs button {padding-inline:8px}
+}

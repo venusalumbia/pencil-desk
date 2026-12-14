@@ -45,6 +45,8 @@ test('paired iPad marks and attaches without sending, scopes to one thread and a
     await on('A')
     assert.equal(await control.isVisible(),false)
     await $('#preferences-open').tap()
+    await $('#create-voice').tap()
+    await $('#pin-keyboard').tap()
     await $('[data-pref=dual]').tap()
     await $('#pref-dual').tap()
     await $('#pref-close').tap()
@@ -57,6 +59,7 @@ test('paired iPad marks and attaches without sending, scopes to one thread and a
     await $('#check-hook').tap()
     await $('#gesture-help').waitFor()
     assert.equal(await $('#round-summary').isVisible(),false)
+    await $('#mark-tools [data-tool=auto]').tap()
     const r=await $('.pd-message-body strong').boundingBox()
     for(let i=0;i<=24;i++){
       const angle=i*Math.PI/12

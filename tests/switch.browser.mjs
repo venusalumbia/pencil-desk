@@ -59,6 +59,7 @@ test('manual desktop refresh isolates pages, saves a sketch and keeps replies on
     assert.equal(await $('#summary-text').inputValue(),'')
     await $('#close-summary').tap()
     await $('#mode').tap()
+    await $('#mark-tools [data-tool=auto]').tap()
     const r=await $('.pd-message-body strong').boundingBox()
     for(let i=0;i<=24;i++){
       const angle=i*Math.PI/12

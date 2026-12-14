@@ -20,7 +20,7 @@ export function renderCollab({dual, state, mode, page, draft, busy, checking, su
   toggle.setAttribute('aria-checked',String(dual))
   toggle.disabled=busy || checking || !!active
   $('workbench').classList.toggle('dual',dual)
-  $('note-heading').textContent=dual ? '本轮协作' : '我的批注'
+  $('note-heading').textContent=dual ? '本轮协作' : '本轮批注'
   $('round-summary').hidden=!read || (dual && (!summary || active))
   const numbered=draft.filter(n=>n.kind!=='free')
   $('attach-sketch').textContent=!dual ? '加入待发批注' : numbered.some(n=>n.sharedSketch)
@@ -34,12 +34,12 @@ export function renderCollab({dual, state, mode, page, draft, busy, checking, su
   bar.hidden=true
   modeButton.hidden=!read
   if(!dual) return
-  $('mode-label').textContent=ready?'已就绪':claimed?'处理中':done?'已发送':mode?'标画中':'阅读'
   modeButton.hidden=!read || !!claimed || !!done
-  modeButton.textContent=ready?'查看本轮':mode?'暂停标画':'继续标画'
+  modeButton.querySelector('span').textContent=ready?'查看本轮':mode?'暂停标画':'继续标画'
   const count=draft.length
-  send.textContent=ready?'撤回修改':claimed?'处理中':done?'新一轮':failed?'重新交接':
-    '交给 Mac'+(count?' ('+count+')':'')
+  send.querySelector('span').textContent=ready?'撤回修改':claimed?'处理中':done?'新一轮':failed?'重新交接':
+    '交给 Mac'
+  send.querySelector('b').hidden=!!(active || done || !count)
   send.disabled=busy || !!claimed || (!active && !done && !count)
   let title='',hint=''
   if(ready){

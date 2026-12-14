@@ -90,23 +90,18 @@ export function createVoice(root, field, reveal = () => {}, onChange = () => {})
   window.addEventListener('pagehide', close)
   document.addEventListener('visibilitychange', () => { if (document.hidden) close() })
 
-  mic.onclick = () => {
-    if (field.readOnly || root.hidden) return
+  function start(automatic) {
+    if (session || field.readOnly || root.hidden) return
+    reveal()
     if (!Recognition) {
-      reveal()
+      if (automatic) {
+        status.textContent = '当前页面无法自动听写，可点「键盘听写」手动输入。'
+        return
+      }
       field.focus({ preventScroll: true })
       status.textContent = '切换到中文或英文键盘，点键盘上的麦克风。未显示时，请在「设置 → 通用 → 键盘」启用听写。'
       return
     }
-    if (session) {
-      const s = session
-      s.stopping = true
-      display('收尾中', s.preview || '正在整理文字…')
-      s.timer = setTimeout(() => { if (session === s) close() }, 3500)
-      try { s.rec.stop() } catch { close() }
-      return
-    }
-    reveal()
     const start = field.selectionStart, end = field.selectionEnd
     field.blur()
     try {
@@ -149,7 +144,16 @@ export function createVoice(root, field, reveal = () => {}, onChange = () => {})
       finish('无法启动听写，请检查麦克风权限或用键盘听写。', true)
     }
   }
+  mic.onclick = () => {
+    if (!session) return start(false)
+    const s = session
+    s.stopping = true
+    display('收尾中', s.preview || '正在整理文字…')
+    s.timer = setTimeout(() => { if (session === s) close() }, 3500)
+    try { s.rec.stop() } catch { close() }
+  }
   return {
+    start: () => start(true),
     close,
     get active() { return !!session },
     lock(locked) {

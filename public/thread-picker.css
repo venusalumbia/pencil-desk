@@ -1,31 +1,3 @@
-#thread-controls {
-  display: flex;
-  gap: 0;
-  align-items: center;
-  flex: none;
-  color: var(--green);
-}
-#thread-controls::before {
-  content: "";
-  height: 16px;
-  width: 1px;
-  background: #cbd6cb;
-  order: 1;
-}
-#choose-thread {
-  order: 2;
-  display: grid;
-  place-items: center;
-  width: 39px;
-  height: 44px;
-  border: none;
-  border-radius: 10px;
-  color: var(--green);
-  background: transparent;
-  touch-action: manipulation;
-}
-#choose-thread[aria-expanded=true], #choose-thread:active { background: #e1ebdf }
-#choose-thread[aria-expanded=true] svg { transform: rotate(180deg) }
 #thread-project {
   margin-top: 11px;
   font-size: 12px;
@@ -34,7 +6,7 @@
   overflow-wrap: anywhere;
 }
 #thread-project:not([hidden]) + #thread-title { margin-top: 3px }
-.top .on-vscode #choose-thread { background-color: #e2ecdf }
+
 #review-destination {
   color: var(--green);
   background: #ebf2e8;
@@ -152,14 +124,4 @@
 #thread-picker button:active { background: #e4eddf }
 @media (hover: hover) {
   #thread-picker button:hover { background: #edf3e9 }
-}
-@media (max-width: 425px) {
-  #thread-controls #refresh-thread, #choose-thread { width: 34px }
-  .top .navtabs button { padding-inline: 6px }
-  .top #connection { display: none }
-}
-@media (max-width: 342px) {
-  #thread-controls #refresh-thread, #choose-thread { width: 30px }
-  .top .navtabs button { padding-inline: 4px }
-  .top #dual { padding-inline: 4px; gap: 4px }
 }

@@ -60,16 +60,7 @@ export async function loadWorkspace(result, request) {
 
 export function setupRefresh(run,request) {
   const button=document.getElementById('refresh-thread')
-  const controls=document.getElementById('thread-controls')
   const picker=setupPicker(run,request)
-  const small=matchMedia('(max-width: 850px)')
-  const place=()=>{
-    const parent=small.matches ? '.top' : '.railhead'
-    const before=small.matches ? '#connection' : '#close-rail'
-    document.querySelector(parent).insertBefore(controls,document.querySelector(before))
-  }
-  place()
-  small.addEventListener('change',place)
   button.disabled=false
   button.onclick=()=>run()
   return {
