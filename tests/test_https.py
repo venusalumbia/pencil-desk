@@ -39,6 +39,18 @@ class HttpsTest(unittest.TestCase):
                                 code = re.search(r'https://'+re.escape(address)+r'/#pair=([\w-]+)',page)[1]
                                 ctx = ssl.create_default_context(cafile=str(cert))
                                 client = http.client.HTTPSConnection('localhost',tls.server_port,context=ctx,timeout=4)
+                                client.request('GET','/voice.js')
+                                first=client.getresponse()
+                                self.assertEqual(first.status,200)
+                                first.read()
+                                self.assertFalse(first.will_close,'Every JS import repeats the TLS handshake')
+                                connection=client.sock
+                                client.request('GET','/app.js')
+                                second=client.getresponse()
+                                self.assertEqual(second.status,200)
+                                second.read()
+                                self.assertIs(client.sock,connection)
+                                client.close()
                                 for scheme,status in [('http',403),('https',200)]:
                                     client.request('POST','/api/pair',json.dumps({'code':code}),
                                                    {'Origin':scheme+'://'+address, 'Content-Type':'application/json'})

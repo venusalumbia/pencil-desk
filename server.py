@@ -28,6 +28,7 @@ from desktop_route import desktop_thread
 from workspaces import Workspaces
 import collab
 import desktop_link
+import lan_https
 import vscode_link
 from read_note import valid_ref
 
@@ -37,6 +38,16 @@ LOCK = threading.Lock()
 PAIR = {}
 DESKTOP_TOKEN = secrets.token_urlsafe(32)
 secure_address = None
+auto_tls = None
+
+
+def tls_address():
+    return auto_tls.address if auto_tls else secure_address
+
+
+def tls_only():
+    return not auto_tls.http_fallback if auto_tls else bool(secure_address)
+
 
 
 def digest(data):
@@ -160,7 +171,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def host_ok(self):
         host = self.headers.get('Host','').lower()
-        return host == secure_address if self.secure else host in hosts
+        if self.secure:
+            return bool(tls_address()) and host==tls_address()
+        if tls_only():
+            return self.local_admin()
+        return host in hosts
 
     def local_admin(self):
         return (not self.secure and self.client_address[0]=='127.0.0.1' and
@@ -169,16 +184,25 @@ class Handler(BaseHTTPRequestHandler):
     def pairing(self):
         if not self.local_admin():
             return self.error(403,'请在 Mac 本机打开配对页')
+        if auto_tls:
+            auto_tls.restore(local_ip())
+        state = auto_tls.status() if auto_tls else None
+        address_tls = state['address'] if state else secure_address
         key=secrets.token_urlsafe(24)
         with LOCK:
             for old,exp in list(PAIR.items()):
                 if exp<time.time(): PAIR.pop(old,None)
             PAIR[digest(key)]=time.time()+900
         tpl=(ROOT/'pairing.html').read_text()
-        if secure_address:
-            label = f'https://{secure_address}'
+        tpl = tpl.replace('HTTPS_STATE',json.dumps(state,ensure_ascii=True).replace('<',r'\u003c'))
+        tpl = tpl.replace('LE_TERMS',lan_https.TERMS)
+        if address_tls:
+            label = f'https://{address_tls}'
             qr = qr_svg(f'{label}/#pair={key}')
-            tpl = tpl.replace('data-name-option', 'hidden').replace('刷新 IP 二维码', '刷新 HTTPS 二维码')
+            tpl = tpl.replace('data-name-option', 'hidden')
+        elif state and state['state']!='off':
+            label = qr = ''
+            tpl = tpl.replace('data-pair-content', 'hidden').replace('data-name-option', 'hidden').replace('刷新二维码', '重新检查网络')
         else:
             ip = local_ip() if args.bind != '127.0.0.1' else '127.0.0.1'
             by_name = parse_qs(urlsplit(self.path).query).get('name') == ['1']
@@ -219,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                     receipt=current
                 if not topics and time.monotonic()-last_frame<12:
                     continue
-                if not self.auth():
+                if not self.host_ok() or not self.auth():
                     return
                 last_frame=time.monotonic()
                 frame = ''.join(f'data: {name}\n\n' for name in topics) or ': heartbeat\n\n'
@@ -233,6 +257,10 @@ class Handler(BaseHTTPRequestHandler):
             route=urlsplit(self.path)
             path=route.path
             if path=='/pair': return self.pairing()
+            if path=='/local/https':
+                if not self.local_admin():
+                    return self.error(403,'请从 Mac 本机配对页操作。')
+                return self.send(200,auto_tls.status() if auto_tls else {'state':'manual'})
             if path=='/local/desktop/version' and self.local_admin():
                 return self.send(200,desktop_link.compatibility())
             if path=='/health': return self.send(200,{'app':'pencil-desk','ready':True})
@@ -286,10 +314,26 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<length<=MAX_BODY:return self.error(413,'单次内容过大，请减少附图后重试')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('格式无效')
-            if self.path=='/local/desktop/start':
+            if self.path in ('/local/desktop/start','/local/https'):
                 if (not self.local_admin() or self.headers.get('Origin') != scheme+self.headers['Host']
                         or not secrets.compare_digest(self.headers.get('X-Desktop-Token',''),DESKTOP_TOKEN)):
                     return self.error(403,'请从 Mac 本机配对页启动。')
+                if self.path=='/local/https':
+                    action = data.get('action')
+                    if (action not in ('enable','disable') or
+                            (action=='enable' and (data.get('terms')!=lan_https.TERMS
+                              or not lan_https.private(data.get('ip'))))):
+                        return self.error(400,'请核对地址并同意证书协议。')
+                    if not auto_tls:
+                        return self.error(409,'手动配置的证书请在 Mac 管理。')
+                    try:
+                        if action=='enable':
+                            auto_tls.enable(data['ip'])
+                        else:
+                            auto_tls.disable()
+                    except (lan_https.SetupError,OSError) as exc:
+                        return self.error(409,lan_https.error_message(exc))
+                    return self.send(200,auto_tls.status())
                 try:
                     return self.send(200,desktop_link.start())
                 except (OSError,RuntimeError) as exc:
@@ -405,28 +449,60 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc: self.error(500,str(exc)[:400])
 
 
+class SecureHandler(Handler):
+    # Reuse TLS for the page, its modules and normal API calls. Never
+    # reuse a socket carrying an unread body or a streaming response.
+    protocol_version = 'HTTP/1.1'
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if (self.headers.get('Transfer-Encoding') or
+            len(self.headers.get_all('Content-Length',[]))>1 or
+            (self.command=='GET' and self.headers.get('Content-Length','0')!='0')):
+            self.close_connection = True
+            self.error(400,'不支持的请求长度')
+            return False
+        return True
+
+    def send_response(self,code,message=None):
+        super().send_response(code,message)
+        if code>=400 or self.close_connection:
+            self.send_header('Connection','close')
+
+
 class HttpsServer(ThreadingHTTPServer):
     # Perform the handshake on a worker so a stalled client cannot block accept().
     def finish_request(self, request, client_address):
         request.settimeout(15)
         try:
+            request.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+        except OSError:
+            pass  # Peer may have disconnected before the handshake.
+        try:
             with self.context.wrap_socket(request, server_side=True) as conn:
                 super().finish_request(conn, client_address)
                 # wrap_socket detached the original descriptor, so TCPServer's
                 # shutdown_request cannot send FIN for this connection.
-                conn.shutdown(socket.SHUT_WR)
+                try:
+                    conn.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass  # Browser already closed the keep-alive connection.
         except (ssl.SSLError, TimeoutError, ConnectionError):
             pass
 
 
 def https_listener(path, bind, listen_port):
-    config = json.loads(path.read_text())
+    return tls_listener(json.loads(path.read_text()),bind,listen_port)
+
+
+def tls_listener(config, bind, listen_port):
     host = config['host'].lower()
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}', host):
         raise ValueError('HTTPS host 应填写证书对应的域名或 IPv4 地址，不含协议和端口')
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(config['cert'], config['key'])
-    listener = HttpsServer((bind, listen_port), Handler)
+    listener = HttpsServer((bind, listen_port), SecureHandler)
     listener.context = context
     listener.address = f'{host}:{listener.server_port}'
     return listener
@@ -458,4 +534,9 @@ if __name__=='__main__':
         threading.Thread(target=tls.serve_forever, daemon=True).start()
     # The Mac launcher and QR page always stay reachable over loopback.
     httpd=ThreadingHTTPServer(('127.0.0.1' if secure_address else args.bind,port),Handler)
+    if not secure_address and args.bind!='127.0.0.1':
+        auto_tls = lan_https.Manager(config.parent/'lan-https',local_ip,
+                                    lambda cfg:tls_listener(cfg,cfg['ip'] if args.bind=='0.0.0.0' else args.bind,port+1))
+        auto_tls.restore(lan)
+        threading.Thread(target=auto_tls.timer,daemon=True).start()
     httpd.serve_forever()

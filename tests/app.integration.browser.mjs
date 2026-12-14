@@ -1520,3 +1520,60 @@ test('free ink: a curved margin arrow and a detached underline refer to the same
     server.close()
   }
 })
+
+test('reverse straight underlines across a visual wrap keep two pins and send one exact quote',async () => {
+  const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const engine = process.env.TEST_BROWSER || 'chromium'
+  const {server,submissions}=fixture()
+  const prior=history.messages[1]
+  const source='请继续核对这段话中提到的批注内容是否准确，尤其需要确认上下两行能够正确衔接，建议保留原有编号并将两行划线作为一条连续引文提交给我。'
+  history.messages[1]={id:'r',role:'assistant',text:source,sourceVersion:'a'.repeat(64)}
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+  let browser
+  try {
+    browser=await engines[engine].launch({executablePath:engine==='chromium'?process.env.CHROME_BIN:undefined})
+    const page=await browser.newPage({viewport:{width:1024,height:768},hasTouch:true,isMobile:true})
+    page.setDefaultTimeout(4000)
+    const $=s=>page.locator(s)
+    await page.goto('http://127.0.0.1:'+server.address().port)
+    await $('.pd-message-body p').last().waitFor()
+    await $('#mode').tap()
+    await $('[data-tool=line]').tap()
+    const rows=await $('.pd-message-body p').last().evaluate(p=>{
+      const t=p.firstChild,range=document.createRange(),lines=[]
+      for(let i=0;i<t.length;i++){
+        range.setStart(t,i)
+        range.setEnd(t,i+1)
+        const r=range.getBoundingClientRect()
+        if(!lines.length||Math.abs(lines.at(-1)[0].y-r.bottom)>4) lines.push([])
+        lines.at(-1).push({x:r.left+1,end:r.right-1,y:r.bottom+2,i})
+      }
+      return [lines[0].slice(-7),lines[1].slice(0,7)]
+    })
+    const span=[rows[0][0].i,rows[1].at(-1).i+1], expected=source.slice(...span)
+    for(const pts of [...rows].reverse()){
+      await page.mouse.move(pts[0].x,pts[0].y)
+      await page.mouse.down()
+      await page.mouse.move(pts.at(-1).end,pts[0].y,{steps:8})
+      await page.mouse.up()
+    }
+    await $('#create-note').tap()
+    assert.equal(await $('#quote').textContent(),'2 笔 · '+expected)
+    await $('.pd-mini-pin').nth(1).waitFor({state:'attached'})
+    assert.equal(await $('.pd-mini-pin').count(),2)
+    await $('#fold').tap()
+    await $('#mode').tap()
+    await $('#send-main').tap()
+    assert.ok((await $('#review-list').textContent()).includes(expected))
+    await $('#confirm-review').tap()
+    await page.waitForFunction(()=>!document.querySelector('#review').open)
+    const [n]=submissions[0].notes
+    assert.equal(n.quote,expected)
+    assert.equal(n.targets,undefined)
+    assert.deepEqual(n.sourceRef.ranges,[span])
+  } finally {
+    history.messages[1]=prior
+    await browser?.close()
+    server.close()
+  }
+})

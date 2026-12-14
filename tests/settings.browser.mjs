@@ -82,7 +82,7 @@ test('preferences persist, cover both host states, and never start an integratio
     }
     await tap('#pref-close')
     await pad.goto('http://127.0.0.1:'+port+'/pair')
-    await tap('details > summary')
+    await tap('#acceleration > summary')
     await pad.getByText(/版本匹配/).waitFor()
     assert.ok(await $('#launch').isEnabled())
     assert.ok(!calls.some(u=>u.includes('/desktop/start')))

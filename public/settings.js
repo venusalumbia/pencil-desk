@@ -96,3 +96,150 @@ export function settings({request, refresh, collaboration, frozen}) {
   }
   return {sync:()=>{ if(dialog.open) sync() }}
 }
+
+// Keep camera acquisition in the tap handler. The QR decoder loads lazily
+// in its own worker, so normal reading never downloads or runs it.
+export function setupScan(pair) {
+  const dialog=$('scan'), video=$('scan-video'), status=$('scan-status')
+  const file=$('scan-photo'), pick=$('scan-pick'), retry=$('scan-retry')
+  let session=null, submitting=false
+  const stop=stream=>stream?.getTracks().forEach(track=>track.stop())
+  function release() {
+    const s=session
+    session=null
+    if(!s)return
+    clearTimeout(s.timer)
+    s.worker?.terminate()
+    stop(s.stream)
+    video.srcObject=null
+  }
+  function show(message,preview=false) {
+    status.textContent=message
+    $('scan-view').hidden=!preview
+    retry.hidden=preview||submitting
+    pick.disabled=submitting
+  }
+  function fail(message) {
+    release()
+    show(message)
+  }
+  async function found(raw) {
+    release()
+    const prefix=location.origin+'/#pair='
+    const code=raw.slice(prefix.length)
+    if(!raw.startsWith(prefix)||!/^[a-zA-Z0-9_-]{32}$/.test(code)){
+      show('请扫描当前 Mac 配对页的新二维码。其他网址不会打开。')
+      return
+    }
+    submitting=true
+    show('已识别，正在连接 Mac…')
+    try {
+      await pair(code)
+      dialog.close()
+      $('preferences').close()
+    } catch (err) {
+      submitting=false
+      if(dialog.open)show(err.status===401?'二维码已使用或过期。请刷新 Mac 配对页后重新扫码。':'无法连接 Mac，请检查 Wi-Fi 后重试。')
+    } finally { submitting=false }
+  }
+  function begin(photo=false) {
+    release()
+    const s=session={photo,canvas:document.createElement('canvas')}
+    show(photo?'正在识别图片…':'请允许相机访问，然后对准 Mac 配对页的二维码。',!photo)
+    return s
+  }
+  function scan(s) {
+    if(session!==s)return
+    try {
+      if(!s.worker) {
+        s.worker=new Worker('./scan-worker.js')
+        s.worker.onerror=()=>{
+          if(session===s)fail('扫码组件未能加载，请检查连接并重试。')
+        }
+        s.worker.onmessage=({data})=>{
+          if(session!==s)return
+          if(data!==null) return found(data)
+          if(s.photo) return fail('图片中未找到二维码，请选择完整清晰的配对码。')
+          s.timer=setTimeout(()=>scan(s),140)
+        }
+      }
+      const source=s.photo?s.image:video
+      const w=s.photo?source.naturalWidth:video.videoWidth
+      const h=s.photo?source.naturalHeight:video.videoHeight
+      if(!s.photo&&(!w||!h||video.readyState<2)){
+        s.timer=setTimeout(()=>scan(s),120)
+        return
+      }
+      const width=s.photo?w:Math.min(w,h),height=s.photo?h:width
+      const scale=Math.min(1,(s.photo?1600:640)/Math.max(width,height))
+      const canvas=s.canvas
+      canvas.width=Math.round(width*scale)
+      canvas.height=Math.round(height*scale)
+      const ctx=canvas.getContext('2d',{willReadFrequently:true})
+      ctx.drawImage(source,(w-width)/2,(h-height)/2,width,height,0,0,canvas.width,canvas.height)
+      const pixels=ctx.getImageData(0,0,canvas.width,canvas.height)
+      s.worker.postMessage({pixels,photo:s.photo},[pixels.data.buffer])
+    } catch { fail('无法读取画面，请重试或从相册选择二维码。') }
+  }
+  async function startCamera(){
+    if(submitting)return
+    if(!dialog.open)dialog.showModal()
+    const s=begin()
+    if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
+      fail('请用 Safari 打开 HTTPS 地址以使用相机，也可以从相册选择二维码。')
+      return
+    }
+    try {
+      const stream=await navigator.mediaDevices.getUserMedia({
+        audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}
+      })
+      if(session!==s)return stop(stream)
+      s.stream=stream
+      stream.getVideoTracks()[0].onended=()=>{
+        if(session===s)fail('相机已停止，请重试。')
+      }
+      video.muted=true
+      video.srcObject=stream
+      await video.play()
+      if(session!==s)return
+      show('将 Mac 配对页的二维码放入框内',true)
+      scan(s)
+    } catch(err) {
+      if(session===s)fail(err.name==='NotAllowedError'?'未获相机权限。请在 Safari 的网站设置中允许相机，或从相册选择二维码。':'无法启动相机，请重试或从相册选择二维码。')
+    }
+  }
+  $('gate-scan').onclick=$('pref-scan').onclick=retry.onclick=startCamera
+  pick.onclick=()=>{
+    release()
+    show('请选择 Mac 配对页的二维码图片。')
+    file.click()
+  }
+  file.onchange=async()=>{
+    const image=file.files[0]
+    file.value=''
+    if(!image||!dialog.open||submitting)return
+    const s=begin(true)
+    s.image=new Image()
+    const url=URL.createObjectURL(image)
+    try{
+      s.image.src=url
+      await s.image.decode()
+      scan(s)
+    }catch{
+      if(session===s)fail('无法打开图片，请换一张二维码照片。')
+    }finally{ URL.revokeObjectURL(url) }
+  }
+  function close(){
+    release()
+    if(dialog.open)dialog.close()
+  }
+  $('scan-close').onclick=close
+  dialog.oncancel=release
+  dialog.onclose=()=>{if(!dialog.open)release()}
+  window.addEventListener('pagehide',close)
+  document.addEventListener('visibilitychange',()=>{
+    // Opening the system photo picker also hides Safari. Its camera is
+    // already released. Keep the dialog ready for the selected file.
+    if(document.hidden && session && !session.photo)close()
+  })
+}

@@ -15,7 +15,8 @@
 .pref-head { display:flex; align-items:center; gap:14px; padding:10px 18px 10px 24px; border-bottom:1px solid var(--line) }
 .pref-head h2 { margin:0; font-size:20px }
 .pref-head span { font-size:13px; color:var(--muted) }
-#preferences #pref-close { margin-left:auto; padding:0 15px; background:var(--green); color:white }
+#preferences #pref-scan { margin-left:auto; white-space:nowrap; padding:0 6px }
+#preferences #pref-close { white-space:nowrap; padding:0 15px; background:var(--green); color:white }
 .pref-body { display:flex; min-height:0; height:min(620px,76vh); height:min(620px,76dvh) }
 #preferences nav { background:#f3f5ed; padding:20px 12px; width:180px; flex:none; border-right:1px solid var(--line) }
 #preferences nav span { display:block; font-weight:600; padding:24px 14px 7px; font-size:12px; color:var(--muted) }
@@ -58,3 +59,20 @@
 @media(max-width:400px){ .top .brand {display:none} #preferences-open {width:34px} .top {gap:3px} }
 
 #preferences button, #preferences label { -webkit-tap-highlight-color:transparent }
+
+@media(max-width:510px){ .pref-head span {display:none} }
+#gate-scan {gap:8px; min-height:44px; margin:6px}
+#gate {overflow:auto}
+#scan {width:min(420px,92vw); padding:16px 20px 20px; max-height:92dvh; overscroll-behavior:contain}
+#scan header {display:flex; align-items:center; justify-content:space-between; margin:0 0 10px}
+#scan h2 {margin:0}
+#scan-close {font-size:24px; width:44px; height:44px; padding:0; background:var(--pale)}
+.scan-view {width:min(100%,43vh); width:min(100%,43dvh); margin:auto; aspect-ratio:1; position:relative;
+  background:#183129; border-radius:14px; overflow:hidden}
+#scan-video {width:100%; height:100%; object-fit:cover; display:block}
+.scan-view div {position:absolute; inset:10%; border:2px solid #fafff3; border-radius:12px;
+  box-shadow:0 0 0 100vmax #09211955; pointer-events:none}
+#scan-status {font-size:16px; color:var(--ink); margin:12px 0 6px}
+#scan small {font-size:13px; color:var(--muted)}
+#scan footer {display:flex; gap:10px; flex-wrap:wrap; justify-content:center}
+#scan footer button {min-height:44px}

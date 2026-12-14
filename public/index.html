@@ -125,6 +125,10 @@
               <span class="brandmark">✎</span>
               <h1>连接你的 Mac</h1>
               <p id="gate-info">用 iPad 相机扫描 Mac 配对页上的二维码，即可打开当前对话。</p>
+              <button id="gate-scan" class="primary" type="button" aria-haspopup="dialog">
+                <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M2 12h20"/></svg>
+                扫码配对
+              </button>
               <a id="local-pair" href="/pair" class="btn" hidden>查看配对二维码</a>
             </div>
           </div>
@@ -255,6 +259,7 @@
       </dialog>
       <dialog id="preferences" aria-labelledby="pref-title">
         <div class="pref-head"><h2 id="pref-title">设置</h2><span>自动保存到本浏览器</span>
+          <button id="pref-scan" type="button" aria-haspopup="dialog">扫码配对</button>
           <button id="pref-close" aria-label="关闭设置">完成</button>
         </div>
         <div class="pref-body">
@@ -324,6 +329,22 @@
         </ol>
         <p>Hook 会在你发送消息时查找当前对话的待发批注。独立批注无需设置。</p>
         <footer><button class="btn" id="skip-hook">先用独立批注</button><button class="primary" id="check-hook">重新检测</button></footer>
+      </dialog>
+      <dialog id="scan" aria-labelledby="scan-title" aria-describedby="scan-status">
+        <header><h2 id="scan-title">扫码配对</h2>
+          <button class="iconbtn" id="scan-close" aria-label="关闭扫码" autofocus>×</button>
+        </header>
+        <div class="scan-view" id="scan-view">
+          <video id="scan-video" muted autoplay playsinline></video>
+          <div aria-hidden="true"></div>
+        </div>
+        <p role="status" id="scan-status"></p>
+        <small>画面仅在本机识别，不上传或保存。配对码只能使用一次。</small>
+        <footer>
+          <input id="scan-photo" type="file" hidden accept="image/*" />
+          <button id="scan-pick" type="button" class="btn">从相册选择</button>
+          <button id="scan-retry" type="button" class="primary" hidden>重新扫码</button>
+        </footer>
       </dialog>
       <dialog id="review">
         <h2 id="review-title">发送到主对话</h2>

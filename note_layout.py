@@ -85,7 +85,7 @@ class Layout:
                 i = end
         return [(a+1,''.join(self.lines[a:b]).rstrip('\r\n')) for a,b in result]
 
-    def preview(self, ref, quote, locator, number, old, duplicate, cross):
+    def preview(self, ref, quote, locator, number, old, duplicate, cross, *, separate=False):
         """Only introduce metadata when the bare quotation could be ambiguous."""
         first = self.lines_for(ref['ranges'][0])[0]
         last = self.lines_for(ref['ranges'][-1])[1]
@@ -100,7 +100,7 @@ class Layout:
                 title = self.lines[h].strip().strip('#* ').strip()
                 if title and title not in quote:
                     hints.append(compact(title,16))
-        if kind=='item':
+        if kind=='item' or (separate and kind=='text'):
             marker = LIST.match(line)
             label = (marker and marker[2]) or str(locator.get('label','')).rstrip('.、)')
             if label.isdecimal():
@@ -114,7 +114,7 @@ class Layout:
             left = line.encode('utf-16-le')[:2*offset].decode('utf-16-le')
             if line.count(quote)>1:
                 hints.append(f'第{left.count(quote)+1}处')
-            if line[len(left):].startswith(quote):
+            if not separate and line[len(left):].startswith(quote):
                 right = line[len(left)+len(quote):]
                 if left.strip() or right.strip():
                     quote = left[-10:]+'【'+quote+'】'+right[:10]

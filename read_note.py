@@ -35,6 +35,47 @@ def valid_ref(ref):
     return True
 
 
+def merged_ranges(ranges):
+    result = []
+    for a,b in sorted(ranges):
+        if result and a <= result[-1][1]:
+            result[-1][1] = max(b,result[-1][1])
+        else:
+            result.append([a,b])
+    return result
+
+
+def gap_text(raw, a, b):
+    """Mirror reading-order.js. Never fill a gap with unselected prose."""
+    if a == b:
+        return ''
+    gap = raw[2*a:2*b].decode('utf-16-le')
+    if not re.fullmatch(r'(?:\s|\*\*|__|~~|`)+',gap) or re.search(r'\n\s*\n',gap):
+        return None
+    if re.search(r'\s(?:\*\*|__|~~|`)+\s',gap):
+        return None
+    if '\n' in gap:
+        prev = raw[:2*a].decode('utf-16-le').split('\n')[-1]
+        if re.match(r'^\s*(?:#{1,6} |\||> |`{3}|~{3})',prev) or re.search(r' {2}\r?\n',gap):
+            return None
+        right = int.from_bytes(raw[2*b:2*b+2],'little')
+        if prev and '\u3400' <= prev[-1] <= '\u9fff' and 0x3400 <= right <= 0x9fff:
+            return ''
+    return ' ' if any(c.isspace() for c in gap) else ''
+
+
+def reading_runs(source, ranges):
+    raw = source.encode('utf-16-le')
+    current = []
+    for a,b in merged_ranges(ranges):
+        if current and (len(current) == 128 or gap_text(raw,current[-1][1],a) is None):
+            yield current
+            current = []
+        current.append([a,b])
+    if current:
+        yield current
+
+
 def extract(source, ref, separator=' … '):
     """Offsets are half-open UTF-16 units of the original Markdown, including CRs."""
     if not valid_ref(ref) or version(source) != ref['version']:
@@ -47,11 +88,8 @@ def extract(source, ref, separator=' … '):
     previous = None
     for a, b in ref['ranges']:
         if previous is not None and previous < a and separator:
-            gap = raw[previous*2:a*2].decode('utf-16-le')
-            if re.fullmatch(r'[\s*_`~]+',gap):
-                pieces.append(' ' if any(c.isspace() for c in gap) else '')
-            else:
-                pieces.append(separator)
+            join = gap_text(raw,previous,a)
+            pieces.append(separator if join is None else join)
         pieces.append(raw[a*2:b*2].decode('utf-16-le'))
         previous = b
     return ''.join(pieces)

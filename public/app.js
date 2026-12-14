@@ -1,4 +1,5 @@
-import { settings, showOperationHints, showDual, accelerators } from './settings.js'
+import { readingParts, readingPreview } from './reading-order.js'
+import { setupScan, settings, showOperationHints, showDual, accelerators } from './settings.js'
 import { apiURL, loadWorkspace, setupRefresh, rememberTag, readSelection } from './thread-switch.js'
 import { setupFreeTools } from './free-tools.js'
 import { reviewFree, freePayload } from './free-review.js'
@@ -456,7 +457,7 @@ function renderNotes() {
       (n.kind === 'question' ? '问 ' : '') +
       n.index +
       '　' +
-      (n.anchor?.quote || n.text || '草图').slice(0, 35)
+      (n.anchor?.more ? describeAnchor(n) : n.anchor?.quote || n.text || '草图').slice(0, 35)
     if (n.kind==='free') btn.textContent='✎　自由标画'
     btn.title = label(n)
     btn.onclick = () => {
@@ -689,14 +690,17 @@ function positionEditor() {
 }
 function describeAnchor(n) {
   if (n.anchor?.more) {
-    const parts=[{...n.anchor,more:null},...n.anchor.more]
-    return parts.length+' 笔 · '+parts.map(a=>describeAnchor({anchor:a}).slice(0,42)).join(' ／ ')
+    const parts = readingParts(n.anchor,messages)
+    return (1+n.anchor.more.length)+' 笔 · '+readingPreview(parts,describePart)
   }
-  const loc = n.anchor?.locator
+  return describePart(n.anchor)
+}
+function describePart(anchor) {
+  const loc = anchor?.locator
   if (loc?.kind==='lines') return loc.label+' · '+loc.sample
   if (loc && loc.kind !== 'text')
     return (loc.kind === 'section' ? '整节 · ' : '整项 · ' + loc.label + ' ') + loc.sample
-  return n.anchor?.quote || (n.anchor ? '圈选的区域' : '草图')
+  return anchor?.quote || (anchor ? '圈选的区域' : '草图')
 }
 function renderAnchor(n, reset = false) {
   const capturing = anchorImages.has(n.id)
@@ -884,9 +888,10 @@ function showMainReview(viewOnly=false) {
 async function toPayload(n) {
   if (n.kind==='free') return freePayload(n)
   await anchorImages.get(n.id)
-  const a = note(n.id)?.anchor || n.anchor || {},
-    images = []
-  if (a.image) images.push(a.image)
+  const original = note(n.id)?.anchor || n.anchor || {}
+  const parts = readingParts(original, messages)
+  const a = parts[0], images = []
+  if (original.image) images.push(original.image)
   if (hasDrawing(n.drawing)) images.push(await drawingPNG(n.drawing))
   images.push(...(n.photos || []))
   const quote = (a.quote || '').trim()
@@ -903,7 +908,7 @@ async function toPayload(n) {
     messageId: a.messageId || '',
     ...(a.locator ? { locator: a.locator } : {}),
     ...(a.sourceRef ? { sourceRef: a.sourceRef } : {}),
-    ...(a.more ? { targets:[a,...a.more].map(({messageId,sourceRef,locator,quote}) =>
+    ...(parts.length>1 ? { targets:parts.map(({messageId,sourceRef,locator,quote}) =>
       ({messageId,sourceRef,locator,quote})) } : {}),
     quote,
     ...(context && (before || after) ? { context, contextNeeded: true } : {}),
@@ -1657,6 +1662,13 @@ $('editor').addEventListener('keydown', (e) => {
     e.stopPropagation()
     closeEditor()
   }
+})
+setupScan(async code => {
+  // Redeem at this origin only. Keep local drafts, selected thread and unsent ink.
+  await request('pair', {code}, null)
+  if (initial) await start()
+  else connectUpdates()
+  toast('配对成功')
 })
 const preferences = settings({request, refresh:refreshSend, collaboration:()=>dual || frozen(), frozen})
 start()

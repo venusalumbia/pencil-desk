@@ -45,7 +45,11 @@
       display: block;
       margin: 10px 0;
     }
-    details {
+    #ipad-url { display:block; overflow-wrap:anywhere; user-select:all; -webkit-user-select:all; font-weight:600; color:#245746 }
+    #tls-status { margin: 6px 0 12px; font-size: 14px; font-weight: 600; color: #245746 }
+    #tls-status[data-state="off"] { color: #925313 }
+    #pair-content p { margin: 8px 0 }
+    #tls, details {
       margin-top: 16px;
       text-align: left;
       background: #f1f5ef;
@@ -53,6 +57,10 @@
       border-radius: 12px;
       font-size: 14px;
     }
+    #tls p { margin: 6px 0 10px; overflow-wrap: anywhere }
+    #tls label { display: block; margin-bottom: 10px }
+    #tls-disable { color: #804729; background: #fffefa; border: 1px solid #d9dfd4 }
+    #tls[hidden], #tls [hidden] { display:none }
     summary { cursor: pointer; font-weight: 600; }
     summary span { float: right; color: #65725e; font-weight: 400; }
     button {
@@ -70,21 +78,43 @@
     output:not(:empty) { display: block; margin-top: 10px; }
     footer {
       border-top: 1px solid #d9dfd4;
+      margin-top: 16px;
       padding-top: 14px;
       font-size: 14px;
     }
   </style>
   <main>
     <h1>用 iPad 打开擘画师</h1>
-    <p>连接与 Mac 相同的 Wi-Fi，用相机扫描。</p>
-    <!--QR--><small>PAIR_ADDRESS<br />二维码可用一次，15 分钟内有效。<br />配对成功后，收藏 iPad 网页即可再次打开。</small>
-    <small>只用可信设备扫码。配对后可点 ⟳ 切换到 Mac 当前打开的本地对话，阅读并发送批注。</small>
+    <p id="tls-status" role="status" hidden></p>
+    <div id="pair-content" data-pair-content>
+      <p>连接同一 Wi-Fi，用 iPad 相机扫码。</p>
+      <!--QR--><small>二维码仅可用一次，15 分钟内有效。请勿分享。</small>
+      <small><span id="ipad-url">PAIR_ADDRESS</span>也可用 iPad 的 Safari 打开上方网址，点「扫码配对」。</small>
+      <small>配对后可切换、阅读和批注 Mac 上的本地对话。请只用可信设备扫码。</small>
+    </div>
+    <section id="tls" hidden>
+      <p id="tls-message"></p>
+      <button id="tls-setup" type="button">启用安全连接</button>
+      <div id="tls-confirm" hidden>
+        <p>将下载并校验 Lancert，向它登记 <b id="tls-ip"></b>。随机域名与对应内网地址可公开查询。私钥留在 Mac，不开放公网端口。</p>
+        <p>如已有草稿，请先等同步完成。启用后请扫码配对，之后在服务运行期间自动检查续期。</p>
+        <label><input type="checkbox" id="tls-consent"> 我同意 <a href="LE_TERMS" target="_blank" rel="noreferrer">Let’s Encrypt 订户协议</a></label>
+        <button id="tls-allow" type="button" disabled>确认并连接</button>
+      </div>
+    </section>
     <footer>
-      <a href="/pair">刷新 IP 二维码</a>　·　<span data-name-option><a href="/pair?name=1">改用 Mac 名称</a>　·　</span><a href="LOCAL_PAIR"
-        >在本机打开工作台</a
-      >
+      <a href="/pair">刷新二维码</a>　·　<span data-name-option><a href="/pair?name=1">改用 Mac 名称</a>　·　</span><a href="LOCAL_PAIR">在本机打开工作台</a>
     </footer>
-    <details>
+    <details id="troubleshoot">
+      <summary>故障排查</summary>
+      <p>请确认两台设备连接同一 Wi-Fi，且能互相访问。若已在预览窗口扫过，请刷新二维码，在 iPad 的 Safari 中重新配对。</p>
+      <p id="tls-info" hidden></p>
+      <div id="tls-fallback" hidden>
+        <p>仍无法连接？仅在可信网络中尝试普通连接。切换后数据不再加密，网页内听写和扫码将不可用。</p>
+        <button id="tls-disable" type="button">恢复普通连接（HTTP）</button>
+      </div>
+    </details>
+    <details id="acceleration">
       <summary>桌面版批注加速 <span>可选 · 实验性</span></summary>
       <p>仅本次启动使用共享后台。先等回答结束，保存工作并用 ⌘Q 退出桌面版。下次从 Dock 打开即可恢复普通启动。</p>
       <p id="version">展开后检查桌面版版本。</p>
@@ -95,7 +125,7 @@
   <script>
     const button = document.getElementById('launch')
     const result = document.getElementById('result')
-    const section = document.querySelector('details')
+    const section = document.getElementById('acceleration')
     section.addEventListener('toggle', async () => {
       if (!section.open) return
       button.disabled = true
@@ -128,5 +158,69 @@
         button.disabled = false
       }
     })
+    const initial = HTTPS_STATE
+    if (initial) {
+      const el = id => document.getElementById('tls-'+id)
+      const status = el('status'), setup = el('setup'), disable = el('disable')
+      const consent = el('consent'), allow = el('allow')
+      status.hidden = false
+      function show(s) {
+        const ready = s.state==='ready', plain = s.state==='off'
+        const available = s.canSetup !== false
+        document.getElementById('pair-content').hidden = !ready && !plain
+        status.dataset.state = s.state
+        status.textContent = ready ? '连接已加密' : plain ? '当前连接未加密'
+          : s.busy ? '正在连接…' : !available ? '请先连接 Wi-Fi'
+          : s.message || '首次配对，请先启用安全连接'
+        document.getElementById('tls').hidden = ready
+        el('message').textContent = !available ? '请让 Mac 和 iPad 接入同一网络，再点「重新检查网络」。'
+          : s.busy || plain && s.message ? s.message
+          : '保护对话和批注内容，支持网页内听写和扫码配对。'
+        setup.hidden = ready || s.busy || !available
+        el('info').textContent = [
+          ready && s.expires ? '证书有效至 '+s.expires+'。' : '',
+          ready && s.message,
+          ready && s.proxy ? 'Mac 检测到代理虚拟地址。请检查代理是否允许局域网直连。' : ''
+        ].filter(Boolean).join(' ')
+        el('info').hidden = !el('info').textContent
+        el('fallback').hidden = plain || s.busy || !available
+        el('confirm').hidden = true
+        consent.checked = false
+        allow.disabled = true
+        el('ip').textContent = s.ip
+        if (s.busy) setTimeout(()=>requestTLS(),1500)
+      }
+      async function requestTLS(action) {
+        allow.disabled = true
+        disable.disabled = true
+        try {
+          const response = await fetch('/local/https',action ? {
+            method:'POST', headers:{'Content-Type':'application/json','X-Desktop-Token':'DESKTOP_TOKEN'},
+            body:JSON.stringify({action,ip:initial.ip,terms:'LE_TERMS'})
+          } : {cache:'no-store'})
+          const s = await response.json()
+          if(!response.ok) throw new Error(s.error)
+          if (!s.busy && (initial.busy || s.state!==initial.state || s.address!==initial.address)) {
+            location.replace('/pair')
+            return
+          }
+          show(s)
+        } catch(e) {
+          status.textContent = (e.message || '未收到准备结果')+' 请刷新配对页。'
+        } finally {
+          disable.disabled = false
+        }
+      }
+      setup.onclick = () => {
+        setup.hidden = true
+        el('confirm').hidden = false
+      }
+      consent.onchange = () => { allow.disabled = !consent.checked }
+      allow.onclick = () => { if (consent.checked) requestTLS('enable') }
+      disable.onclick = () => {
+        if (confirm('请先等草稿同步完成。恢复后局域网连接不再加密，网页内听写和扫码将不可用，需用 iPad 相机重新配对。确认恢复吗？')) requestTLS('disable')
+      }
+      show(initial)
+    }
   </script>
 </html>

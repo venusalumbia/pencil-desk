@@ -499,7 +499,9 @@ def _build_input(notes, question, *, summary='', round=None, messages=(), indexe
                 fields = [f'{prefix}{scope}「{excerpt}」']
                 context = ''
             elif note.get('targets'):
-                quotes_for_group = dict.fromkeys(p.get('quote','').strip() for p in note['targets'])
+                ordered = sorted(note['targets'],key=lambda p:sources.get(
+                    p.get('messageId'),(len(sources)+1,None))[0])
+                quotes_for_group = (p.get('quote','').strip() for p in ordered)
                 preview = ' / '.join(filter(None,quotes_for_group))
                 if preview:
                     fields.append('多处原文：「'+_short_quote(preview)+'」')
@@ -753,7 +755,7 @@ class Bridge:
                 normalized[m['id']] = _plain(m['text'])
             return normalized[m['id']].count(phrase) if phrase else 0
 
-        def preview(m,ref,quote,part):
+        def preview(m,ref,quote,part,*,separate=False):
             if question or part.get('intent'):
                 return quote
             mid = m['id']
@@ -765,19 +767,20 @@ class Bridge:
             cross = not old and any(other['id']!=mid and other['role']==m['role']
                                     and occurrences(other,phrase) for other in recent)
             return layouts[mid].preview(ref,quote,part.get('locator') or {},
-                                        numbers[mid],old,duplicate,cross)
+                                        numbers[mid],old,duplicate,cross,separate=separate)
         labels = [n.get('index', i) for i,n in enumerate(notes,1)]
         if all(type(k) is int and 1 <= k <= 999999 for k in labels) and len(set(labels)) == len(labels):
             for label,n in zip(labels,notes):
                 parts = n.get('targets') or [n]
-                groups, previews, unindexed = {}, [], []
+                by_message = {}
                 for part in parts:
-                    m = sources.get(part.get('messageId'))
-                    ref = part.get('sourceRef')
                     quote = part.get('quote','').strip()
-                    kind = (part.get('locator') or {}).get('kind','text')
                     if not quote:
                         continue
+                    mid = part.get('messageId')
+                    m = sources.get(mid)
+                    ref = part.get('sourceRef')
+                    kind = (part.get('locator') or {}).get('kind','text')
                     try:
                         if not m or not ref:
                             raise ValueError
@@ -788,39 +791,71 @@ class Bridge:
                         elif not _plain(quote) or _plain(quote) not in _plain(excerpt):
                             raise ValueError
                     except ValueError:
-                        if quote not in unindexed:
-                            unindexed.append(quote)
-                        if quote not in previews:
-                            previews.append(quote)
-                        continue
-                    groups.setdefault(m['id'],[]).extend(ref['ranges'])
-                    caption = preview(m,ref,quote,part)
-                    if caption not in previews:
-                        previews.append(caption)
-                if not groups:
-                    continue
-                refs, excerpts = [], []
-                for mid,ranges in groups.items():
-                    m = sources[mid]
-                    merged = []
-                    for a,b in sorted(ranges):
-                        if merged and a <= merged[-1][1]:
-                            merged[-1][1] = max(b,merged[-1][1])
-                        else:
-                            merged.append([a,b])
-                    for i in range(0,len(merged),128):
-                        ref = dict(version=read_note.version(m['text']), ranges=merged[i:i+128])
+                        ref = None  # Keep the visible quote; never infer a new index.
+                    by_message.setdefault(mid,[]).append((part,quote,ref,kind))
+
+                refs, captions = [], []
+                for mid in sorted(by_message,key=lambda k:numbers.get(k,len(messages)+1)):
+                    m = sources.get(mid)
+                    rows = by_message[mid]
+                    # Mixed/stale ranges are incomparable. Preserve the client's
+                    # rendered order in that case, but still index exact spans.
+                    exact = all(row[2] for row in rows)
+                    if exact:
+                        rows.sort(key=lambda row:row[2]['ranges'][0][0])
+                    ranges = read_note.merged_ranges(
+                        span for _,_,ref,_ in rows if ref for span in ref['ranges'])
+                    version = next((row[2]['version'] for row in rows if row[2]),None)
+                    for i in range(0,len(ranges),128):
+                        ref = dict(version=version,ranges=ranges[i:i+128])
                         refs.append((m,ref))
-                        if question:
+                        if question and exact:
                             text = read_note.extract(m['text'],ref)
-                            excerpts.append(read_note.distinguish(m['text'],ref['ranges'],text))
+                            captions.append((mid,'question',read_note.distinguish(m['text'],ref['ranges'],text)))
+                    if question and exact:
+                        continue
+
+                    # Old clients also submit the raw stroke sequence. Rebuild
+                    # literal runs from validated source spans, never from text
+                    # equality, which would conflate repeated words.
+                    pending = []
+                    def flush():
+                        if not pending:
+                            return
+                        for run in read_note.reading_runs(m['text'],pending):
+                            ref = dict(version=version,ranges=run)
+                            text = read_note.extract(m['text'],ref)
+                            captions.append((mid,'text',preview(m,ref,text,{},separate=True)))
+                        pending.clear()
+
+                    seen = set()
+                    for part,quote,ref,kind in rows:
+                        if ref and kind=='text' and len(parts)>1 and not n.get('freeInk'):
+                            pending.extend(ref['ranges'])
+                            continue
+                        flush()
+                        if ref:
+                            key = (kind,tuple(map(tuple,ref['ranges'])))
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            quote = (read_note.extract(m['text'],ref) if question
+                                     else preview(m,ref,quote,part))
+                        captions.append((mid,kind,quote))
+                    flush()
+                if not refs:
+                    continue
                 entries[label] = refs
-                if question:
-                    indexed[label] = ' / '.join(excerpts + unindexed)
-                else:
-                    # Share the existing 72-character budget across targets.
-                    size = max(8,(72-3*(len(previews)-1))//len(previews))
-                    indexed[label] = ' / '.join(compact(p,size) for p in previews)
+                # Preserve the existing preview budget; a gap in a single
+                # message is different from a change of item, scope or reply.
+                size = max(8,(72-3*(len(captions)-1))//len(captions))
+                pieces = []
+                for i,(mid,kind,text) in enumerate(captions):
+                    if i:
+                        same = captions[i-1][:2] == (mid,'text') and kind=='text'
+                        pieces.append(' … ' if same else ' / ')
+                    pieces.append(text if question else compact(text,size))
+                indexed[label] = ''.join(pieces)
         if entries and not question:
             script = Path(read_note.__file__).resolve()
             if self.cwd and script.is_relative_to(self.cwd):

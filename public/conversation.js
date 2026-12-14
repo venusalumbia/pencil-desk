@@ -297,9 +297,8 @@ function hitText(body, points, box, open, forced=false) {
       if (a === b) return
       r.setStart(node, a)
       r.setEnd(node, b)
-      const rect = r.getBoundingClientRect()
-      if (!areaOverlap(rect, box)) return
       if (b - a > 1) {
+        if (!areaOverlap(r.getBoundingClientRect(), box)) return
         let mid = (a + b) >> 1
         if (/[\uDC00-\uDFFF]/.test(node.data[mid])) mid++
         if (mid < b) {
@@ -308,6 +307,10 @@ function hitText(body, points, box, open, forced=false) {
           return
         }
       }
+      // At a soft wrap WebKit may include a zero-width caret on the
+      // preceding row. Its union with the glyph spans the entire paragraph.
+      const rect = Array.from(r.getClientRects()).find(r => r.width && r.height)
+      if (!rect || !areaOverlap(rect, box)) return
       if (open || selected(rect, points)) glyphs.push({ node, base, a, b, rect })
     }
     visit(0, node.length)
@@ -1003,8 +1006,10 @@ export function createConversation(
       start == null
         ? full.slice(0, 1800)
         : plain.slice(Math.max(start - 450, 0), Math.min(end + 450, start + 2400))
+    const frame = body.getBoundingClientRect()
     const anchor = {
       messageId,
+      readingPoint: {x:(r.left-frame.left)/Math.max(1,frame.width), y:(r.top-frame.top)/Math.max(1,frame.height)},
       quote: hit.quote,
       context,
       spans,
