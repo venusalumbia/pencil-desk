@@ -1,3 +1,4 @@
+import { settings, showOperationHints, showDual, accelerators } from './settings.js'
 import { apiURL, loadWorkspace, setupRefresh, rememberTag, readSelection } from './thread-switch.js'
 import { setupFreeTools } from './free-tools.js'
 import { reviewFree, freePayload } from './free-review.js'
@@ -433,7 +434,7 @@ function label(n) {
   if (j.status === 'done') {
     if (n.kind === 'question') return '已回答'
     const delivery = j.result?.status === 'queued' ? '已入队' : '已送达'
-    return j.result?.direct ? '直连 · ' + delivery : delivery
+    return j.result?.direct ? '直连 · ' + delivery : j.result?.fallback ? '普通队列 · ' + delivery : delivery
   }
   return n.kind === 'question' ? '正在提问' : '提交中'
 }
@@ -533,6 +534,8 @@ function closeSummary() {
 function refreshSend() {
   refreshHistory()
   const draft=pending()
+  $('dual').hidden = !showDual() && !dual && !frozen()
+  preferences.sync()
   const count = draft.length
   $('send-main').textContent = count ? '发送批注 (' + count + ')' : '发送批注'
   $('send-main').disabled = mode || !count || busy
@@ -940,7 +943,8 @@ async function sendNotes(kind, batch, meta = {}) {
       saved = { id: uuid(), kind, notes: payload, ...meta }
       await write(localKey('outbox:' + key), saved)
     }
-    const receipt = await request('jobs', saved)
+    const links = kind==='batch' ? accelerators() : []
+    const receipt = await request('jobs', links.length ? {...saved, accelerators:links} : saved)
     jobs.set(receipt.id, { ...receipt, created: receipt.created || Date.now() / 1000 })
     if (kind === 'batch') redoStack.length = freeUndo.length = freeRedo.length = 0
     await write(localKey('outbox:' + key), null)
@@ -1457,7 +1461,7 @@ for (const button of $('mark-tools').querySelectorAll('button')) {
       conversation.setTool(button.dataset.tool)
     }
     refreshHistory()
-    lineHint.hidden = button.dataset.tool !== 'line'
+    lineHint.hidden = button.dataset.tool !== 'line' || !showOperationHints()
     if (!lineHint.hidden) {
       for (const animation of lineHint.getAnimations()) animation.currentTime = 0
     }
@@ -1654,4 +1658,5 @@ $('editor').addEventListener('keydown', (e) => {
     closeEditor()
   }
 })
+const preferences = settings({request, refresh:refreshSend, collaboration:()=>dual || frozen(), frozen})
 start()

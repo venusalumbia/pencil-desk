@@ -18,7 +18,8 @@ import vscode_link
 from note_layout import Layout, compact
 from ide_threads import vscode_project
 import setup_hook
-import stat
+import sys
+import desktop_link
 import subprocess
 import threading
 import time
@@ -54,24 +55,15 @@ class _RPC:
         self.listener = listener
         binary = (os.environ.get('PENCIL_CODEX_BIN') or shutil.which('codex')
                   or os.environ.get('CODEX_APP_RUNTIME_CLI_PATH'))
-        if not binary:
+        if not binary and not link:
             raise BridgeError('cli_missing', '找不到本机 Codex CLI，请设置 PENCIL_CODEX_BIN。')
-        # The documented control socket can share a writer with a daemon-hosted
-        # client. The desktop app may instead run its own stdio-only writer.
-        home = Path(os.environ.get('CODEX_HOME',Path.home()/'.codex'))
-        sock = os.environ.get('PENCIL_CODEX_SOCKET')
-        default = home/'app-server-control/app-server-control.sock'
-        try:
-            if not sock and stat.S_ISSOCK(default.stat().st_mode):
-                sock = str(default)
-        except FileNotFoundError:
-            pass
-        self.shared = bool(sock or link)
+        # Only dispatch uses a shared endpoint. History, questions and queue
+        # recovery stay independent of the graphical client's lifetime.
         self.direct = self.probing = link is not None
-        transport = ['proxy','--sock',sock] if sock else ['--stdio']
-        command = [binary,'app-server',*transport]
+        self.probe_deadline = time.monotonic() + 1.2
+        command = [binary,'app-server','--stdio']
         if link:
-            command = [str(vscode_link.PYTHON),'-I',str(Path(vscode_link.__file__).resolve()),
+            command = [sys.executable,'-I',str(Path(vscode_link.__file__).resolve()),
                        'connect',str(link)]
         try:
             self.p = subprocess.Popen(
@@ -86,10 +78,12 @@ class _RPC:
         self.write_lock = threading.Lock()
         threading.Thread(target=self._read, daemon=True).start()
         try:
-            self.call('initialize', {
+            hello = self.call('initialize', {
                 'clientInfo': {'name':'pencil_desk', 'title':'Pencil Desk', 'version':'1.0'},
                 'capabilities': {'experimentalApi':True},
             })
+            if link and not desktop_link.same_home(hello):
+                raise BridgeError('wrong_home', '共享后台使用了其他 Codex 用户目录。')
             self._write({'method':'initialized', 'params':{}})
         except BaseException:
             self.close()
@@ -114,6 +108,10 @@ class _RPC:
                         self.completed.put(obj['params'])
                     continue
                 if 'method' in obj:
+                    if self.direct:
+                        # A temporary second client must never answer or reject
+                        # an approval on behalf of the desktop or editor.
+                        continue
                     # The notebook never grants permissions or acts as a tool host.
                     self._write({'id':obj['id'],'error':{
                         'code':-32601,'message':'Pencil Desk does not handle interactive requests'}})
@@ -142,13 +140,15 @@ class _RPC:
         self.counter += 1
         self._write({'id':self.counter,'method':method,'params':params})
         try:
-            obj = self.responses.get(timeout=1.5 if self.probing else 100)
+            obj = self.responses.get(timeout=max(0,self.probe_deadline-time.monotonic()) if self.probing else 100)
         except queue.Empty as exc:
             raise BridgeError('timeout', f'本机 Codex 未及时回应 {method}。') from exc
-        if obj is None or obj.get('id') != self.counter:
+        if not isinstance(obj,dict) or obj.get('id') != self.counter:
             raise BridgeError('transport', f'读取 Codex {method} 回执时连接断开。')
-        if 'error' in obj:
+        if isinstance(obj.get('error'), dict):
             raise _RpcError(method,obj['error'])
+        if 'result' not in obj:
+            raise BridgeError('protocol','无法核对 Codex 回执，请检查原对话。')
         return obj['result']
 
     def pages(self, method, params):
@@ -164,9 +164,12 @@ class _RPC:
             cursor = next_cursor
 
     def close(self):
-        self.p.stdin.close()
         try:
-            self.p.wait(timeout=2)
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(timeout=.3 if self.direct else 2)
         except subprocess.TimeoutExpired:
             self.p.terminate()
             try:
@@ -184,22 +187,30 @@ class _RPC:
 
 
 @contextmanager
-def submission_channel(thread_id):
+def submission_channel(thread_id, accelerators):
     """Find the current owner before dispatch. Never retransmit after yield."""
     deadline = time.monotonic()+1.5
-    for path in vscode_link.candidates():
+    paths = []
+    for name, link in [('desktop',desktop_link), ('vscode',vscode_link)]:
+        if name in accelerators and link.compatibility()['allowed']:
+            paths.extend(link.candidates())
+    for path in paths:
         if time.monotonic()>=deadline:
             break
         try:
             rpc = _RPC(link=path)
-        except BridgeError:
+        except (BridgeError,OSError,ValueError):
             continue
         try:
             try:
-                loaded = rpc.call('thread/loaded/list',{})['data']
+                owns = desktop_link.loaded(rpc, thread_id)
+                if owns:
+                    # Read-only queue preflight before the journal's dispatch boundary.
+                    page = rpc.call('thread/queue/list', {'threadId':thread_id, 'limit':1})
+                    owns = isinstance(page['data'],list)
             except (BridgeError,KeyError,TypeError):
                 continue
-            if isinstance(loaded,list) and thread_id in loaded:
+            if owns:
                 rpc.probing = False
                 yield rpc
                 return
@@ -607,13 +618,6 @@ class Bridge:
             try:
                 with _RPC(receive) as rpc:
                     meta = rpc.call('thread/read', {'threadId':self.thread_id})['thread']
-                    # Only rejoin an already loaded shared daemon thread. On the
-                    # usual desktop stdio transport, resume would request ownership.
-                    if rpc.shared and meta.get('status',{}).get('type') in ('active','idle'):
-                        try:
-                            rpc.call('thread/resume', {'threadId':self.thread_id,'excludeTurns':True})
-                        except BridgeError:
-                            pass
                     tail = RolloutTail(meta['path']) if meta.get('path') else None
                     subscribed = False
                     if tail:
@@ -829,7 +833,7 @@ class Bridge:
         return _build_input(notes,question,summary=summary,round=round,messages=messages,
                             indexed=indexed,reader=reader)
 
-    def submit(self, job_id, notes, question=False, *, summary='', round=None):
+    def submit(self, job_id, notes, question=False, *, summary='', round=None, accelerators=()):
         client_id = str(uuid.uuid5(uuid.NAMESPACE_URL,f'pencil-desk:{self.thread_id}:{job_id}'))
         with self._journal(job_id) as (state,save):
             digest = _input_digest({'notes':notes,'summary':summary,'round':round})
@@ -851,7 +855,7 @@ class Bridge:
                         pass  # Retain the saved quotation when history is unavailable.
                 content = self.prepare(job_id,notes,question,summary=summary,round=round)
                 state.update(digest=digest,question=question,input_version=2)
-            with (_RPC() if question else submission_channel(self.thread_id)) as rpc:
+            with (_RPC() if question else submission_channel(self.thread_id, accelerators)) as rpc:
                 if question and not state.get('target'):
                     source = rpc.call('thread/read',{'threadId':self.thread_id})['thread']
                     child = self._fork(rpc,source)
@@ -869,6 +873,10 @@ class Bridge:
                                       approvalPolicy='never')
                     try:
                         receipt = rpc.call(method,params)
+                        kind = 'turn' if question else 'queuedSubmission'
+                        item = receipt.get(kind) if isinstance(receipt,dict) else None
+                        if not isinstance(item,dict) or not isinstance(item.get('id'),str) or not item['id']:
+                            raise BridgeError('protocol','未取得有效回执，请在原对话核对，勿重复发送。')
                     except _RpcError:
                         state.pop('dispatching',None)
                         save()
@@ -881,6 +889,8 @@ class Bridge:
                                   'queueId':receipt['queuedSubmission']['id'],'clientId':client_id}
                         if getattr(rpc,'direct',False) is True:
                             result['direct'] = True
+                        elif accelerators:
+                            result['fallback'] = True
                         state['result'] = result
                         save()
                         threading.Thread(target=self._keep_consumer,args=(result,),daemon=True).start()

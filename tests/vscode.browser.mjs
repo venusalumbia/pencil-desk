@@ -36,6 +36,10 @@ test('paired iPad selects VS Code by project, persists drafts and sends only to 
     }
     await pad.goto('http://127.0.0.1:'+port+'/#pair='+code)
     await on('对话 A')
+    await $('#preferences-open').tap()
+    await $('[data-pref=vscode]').tap()
+    await $('#pref-vscode').tap()
+    await $('#pref-close').tap()
     assert.equal(requests.length,0)
     await $('#round-summary').tap()
     await $('#summary-text').fill('A 独有的想法')
@@ -100,6 +104,7 @@ test('paired iPad selects VS Code by project, persists drafts and sends only to 
     await $('#confirm-review').tap()
     const response=await sent
     assert.equal(response.status(),202)
+    assert.deepEqual(response.request().postDataJSON().accelerators,['vscode'])
     assert.equal(response.request().postDataJSON().threadId,c)
     assert.equal(response.url().split('thread=')[1],c)
     await pad.waitForFunction(()=>!document.querySelector('#review').open)

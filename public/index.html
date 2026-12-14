@@ -14,18 +14,24 @@
     <link rel="stylesheet" href="sketch-expand.css" />
     <link rel="stylesheet" href="collab.css" />
     <link rel="stylesheet" href="thread-picker.css" />
+    <link rel="stylesheet" href="settings.css" />
   </head>
   <body>
     <div id="workbench">
       <header class="top">
         <div class="brand"><span class="brandmark" aria-hidden="true">✎</span>擘画师</div>
         <span class="brandline"></span><span class="subbrand">Codex 批注台</span>
-        <button type="button" role="switch" id="dual" aria-checked="false" disabled>双端协作<span aria-hidden="true"></span></button>
+        <button type="button" role="switch" hidden id="dual" aria-checked="false" disabled>双端协作<span aria-hidden="true"></span></button>
         <div class="navtabs" aria-label="工作视图">
           <button id="read-tab" aria-pressed="true">对话</button
           ><button id="sketch-tab" aria-pressed="false">草图</button>
         </div>
         <span id="connection" role="status"><i></i> 正在连接</span>
+        <button type="button" id="preferences-open" title="设置" aria-label="设置" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h4m5 0h9"/><circle cx="9.5" cy="6" r="2.3"/><circle cx="15.5" cy="12" r="2.3"/><circle cx="9.5" cy="18" r="2.3"/>
+          </svg>
+        </button>
       </header>
       <div class="shell">
         <aside id="rail">
@@ -247,13 +253,74 @@
           </div>
         </div>
       </dialog>
+      <dialog id="preferences" aria-labelledby="pref-title">
+        <div class="pref-head"><h2 id="pref-title">设置</h2><span>自动保存到本浏览器</span>
+          <button id="pref-close" aria-label="关闭设置">完成</button>
+        </div>
+        <div class="pref-body">
+          <nav aria-label="设置分类">
+            <button data-pref="notes" aria-pressed="true">批注习惯</button>
+            <span>实验性功能</span>
+            <button data-pref="desktop">桌面版加速</button>
+            <button data-pref="vscode">VS Code 加速</button>
+            <button data-pref="dual">双端协作</button>
+          </nav>
+          <div id="pref-content">
+            <section data-pane="notes">
+              <h3>批注习惯</h3>
+              <label><span>显示操作提示<small>使用工具时短暂显示操作方法，例如如何用直线选字或标记多行。</small></span>
+                <input id="pref-hint" type="checkbox" role="switch" aria-label="显示操作提示"></label>
+              <p>这些偏好适用于本浏览器里的所有对话。更换设备、浏览器或配对网址后需分别设置。</p>
+            </section>
+            <section data-pane="desktop" hidden>
+              <h3>桌面版加速 <em>实验性</em><button class="pref-revert">如何恢复 ↓</button></h3>
+              <label><span>允许桌面版直连<small>发送普通批注或草图时，尝试直接通知已打开目标对话的后台。</small></span>
+                <input id="pref-desktop" type="checkbox" role="switch" aria-label="允许桌面版直连"></label>
+              <div class="pref-status"><span id="status-desktop" role="status"></span><button data-recheck>重新检查</button></div>
+              <h4>如何使用</h4>
+              <ol><li>打开上面的开关。已有共享后台时，发送时自动匹配，无需重新启动。</li>
+                <li>若仍走普通队列，在 Mac 打开擘画师配对页，展开「桌面版批注加速」。等回答结束，保存工作，按 ⌘Q 退出桌面版，再点「启动桌面版并尝试加速」。</li>
+                <li>打开目标对话，在 iPad 点 ⟳ 核对后发一条普通批注。回执出现「直连」才算生效。忙时仍排队，不加快模型生成。</li></ol>
+              <div class="pref-risk"><b>风险与开销</b>临时启动参数可能随更新失效，影响启动、插件或审批。加速期间有独立后台和管理进程。版本匹配仅代表做过隔离测试，不能保证图形界面正常。</div>
+              <h4>如何恢复</h4><p>关闭开关后，新批注走普通队列。要结束共享启动，等任务完成后按 ⌘Q 退出，再从 Dock 打开。若窗口启动异常，也从 Dock 恢复。不会自动退出应用或修改全局配置。</p>
+              <p>发送前检查失败会自动走普通队列。回执不明时先核对原对话，避免重复发送。</p>
+            </section>
+            <section data-pane="vscode" hidden>
+              <h3>VS Code 加速 <em>实验性</em><button class="pref-revert">如何恢复 ↓</button></h3>
+              <label><span>允许 VS Code 直连<small>只控制本浏览器发送时的连接方式。还需要在 Mac 单独配置扩展。</small></span>
+                <input id="pref-vscode" type="checkbox" role="switch" aria-label="允许 VS Code 直连"></label>
+              <div class="pref-status"><span id="status-vscode" role="status"></span><button data-recheck>重新检查</button></div>
+              <h4>如何使用</h4>
+              <ol><li>在 Mac 擘画师项目目录运行 <code>python3 vscode_link.py setup</code>，复制输出的启动器路径。需要 Python 3.10 或更高版本。</li>
+              <li>等当前任务结束。用 ⌘ , 打开 VS Code 用户设置，搜索 <code>@id:chatgpt.cliExecutable</code>。记下原值再填入路径，运行 <code>Developer: Reload Window</code>。</li>
+              <li>打开上面的开关，从 ⟳ 旁的菜单选择 VS Code 对话，发送普通批注或草图，查看回执是否标有「直连」。</li></ol>
+              <div class="pref-risk"><b>风险与开销</b>这是影响所有项目的开发选项。启动器可接触会话内容，即使关闭网页也会增加启动、内存和转发开销。更新扩展可能导致连接异常，只使用可信项目文件。</div>
+              <h4>如何恢复</h4><p>关闭开关仅停止本浏览器直连。请在 VS Code 重置上述用户设置或填回原值，重新加载窗口。移动或删除项目之前务必先恢复，避免扩展无法启动。</p>
+              <p>版本未验证或发送前连接失败时改用普通队列。回执不明请先核对原对话。</p>
+            </section>
+            <section data-pane="dual" hidden>
+              <h3>双端协作 <em>可选 Hook</em><button class="pref-revert">如何恢复 ↓</button></h3>
+              <label><span>显示双端协作入口<small>在顶部显示开关。不会自动安装 Hook，也不会立即进入协作模式。</small></span>
+                <input id="pref-dual" type="checkbox" role="switch" aria-label="显示双端协作入口"></label>
+              <p id="dual-lock" hidden></p>
+              <div class="pref-status"><span id="hook-state" role="status"></span><button id="inspect-hook">检测 Hook</button></div>
+              <h4>如何使用</h4>
+              <ol><li>在 Mac 擘画师目录运行 <code>python3 setup_hook.py install</code>。打开 Codex「设置 → Hooks」或在 CLI 输入 <code>/hooks</code>。</li>
+              <li>在 <code>UserPromptSubmit</code> 中核对以 <code>pd_idle=</code> 开头的命令和脚本路径，再亲自信任并启用。命令更新后需重新审核。返回这里检测。</li>
+              <li>打开顶部「双端协作」。iPad 圈画并创建编号，Mac 按编号写说明。点「交给 Mac」，等显示「已就绪」再在同一对话发送一次。10 分钟未发送会退回草稿。</li></ol>
+              <div class="pref-risk"><b>风险与开销</b>Hook 对该用户的所有 Codex 对话生效。每次提交先做 Shell 检查，空闲时单机实测中位约 5.8 毫秒，有待发资料时可能启动 Python。关闭网页后仍执行。同一对话的下一条消息可能带上待发批注，聊别的请先撤回。</div>
+              <h4>如何恢复</h4><p>就绪后、Mac 发送前可点「撤回修改」，已关联则等处理完成。关顶部开关后可隐藏入口。要停止全局检查，在 Mac 项目目录运行 <code>python3 setup_hook.py uninstall</code>，再重启 Codex。不会删除批注或其他 Hook。</p>
+            </section>
+          </div>
+        </div>
+      </dialog>
       <dialog id="collab-setup" aria-labelledby="setup-title">
         <h2 id="setup-title">在 Mac 启用双端协作</h2>
         <p id="setup-reason" role="status"></p>
         <ol>
           <li id="install-hook">在 Mac 的擘画师目录中，运行 <code>python3 setup_hook.py install</code>。</li>
           <li>打开 Codex 的「设置 → Hooks」，或在 Codex CLI 输入 <code>/hooks</code>。</li>
-          <li>展开 UserPromptSubmit，核对以 <code>pd_idle=</code> 开头的擘画师命令及脚本路径。旧版已信任也需重新审核这条新命令。确认后点「重新检测」。</li>
+          <li>展开 UserPromptSubmit，核对以 <code>pd_idle=</code> 开头的擘画师命令及脚本路径。命令更改后需重新审核。确认后点「重新检测」。</li>
         </ol>
         <p>Hook 会在你发送消息时查找当前对话的待发批注。独立批注无需设置。</p>
         <footer><button class="btn" id="skip-hook">先用独立批注</button><button class="primary" id="check-hook">重新检测</button></footer>

@@ -56,7 +56,7 @@ class FakeCodex:
         stop.wait()
 
     def submit(self, key, notes, question, **kwargs):
-        return dict(status='queued',clientId=self.tid,direct=self.tid in vs)
+        return dict(status='queued',clientId=self.tid,direct=self.tid in vs and 'vscode' in kwargs.get('accelerators',()))
 
 
 class FakeIndex:
@@ -83,6 +83,9 @@ with tempfile.TemporaryDirectory() as folder, server.ThreadingHTTPServer(('127.0
     (Path(folder)/'sessions').mkdir()
     server.desks.vscode=VSCodeCatalog(FakeIndex,Path(folder))
     server.desktop_thread=lambda:current
+    server.desktop_link.compatibility=lambda:dict(allowed=True,version='26.1209.41427 · CLI 0.177.4')
+    server.vscode_link.compatibility=lambda:dict(allowed=True,version='26.1209.41427')
+    server.desktop_link.start=lambda:dict(ok=False,message='测试中禁止启动真实应用')
     code=secrets.token_urlsafe(24)
     server.PAIR[server.digest(code)]=time.time()+60
     threading.Thread(target=http.serve_forever,daemon=True).start()

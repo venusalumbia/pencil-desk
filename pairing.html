@@ -45,6 +45,29 @@
       display: block;
       margin: 10px 0;
     }
+    details {
+      margin-top: 16px;
+      text-align: left;
+      background: #f1f5ef;
+      padding: 12px 16px;
+      border-radius: 12px;
+      font-size: 14px;
+    }
+    summary { cursor: pointer; font-weight: 600; }
+    summary span { float: right; color: #65725e; font-weight: 400; }
+    button {
+      font: inherit;
+      font-weight: 600;
+      color: white;
+      background: #245746;
+      border: 0;
+      padding: 10px;
+      width: 100%;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .65; cursor: wait; }
+    output:not(:empty) { display: block; margin-top: 10px; }
     footer {
       border-top: 1px solid #d9dfd4;
       padding-top: 14px;
@@ -61,5 +84,49 @@
         >在本机打开工作台</a
       >
     </footer>
+    <details>
+      <summary>桌面版批注加速 <span>可选 · 实验性</span></summary>
+      <p>仅本次启动使用共享后台。先等回答结束，保存工作并用 ⌘Q 退出桌面版。下次从 Dock 打开即可恢复普通启动。</p>
+      <p id="version">展开后检查桌面版版本。</p>
+      <button id="launch" disabled type="button">启动桌面版并尝试加速</button>
+      <output role="status" id="result"></output>
+    </details>
   </main>
+  <script>
+    const button = document.getElementById('launch')
+    const result = document.getElementById('result')
+    const section = document.querySelector('details')
+    section.addEventListener('toggle', async () => {
+      if (!section.open) return
+      button.disabled = true
+      const version = document.getElementById('version')
+      try {
+        const response = await fetch('/local/desktop/version', {cache:'no-store'})
+        const data = await response.json()
+        version.textContent = data.allowed
+          ? data.version + ' · 版本匹配，桌面功能仍需自行确认。请在 iPad「设置」中打开桌面版直连。'
+          : (data.version || '') + ' · 尚未验证。加速已暂停，可从 Dock 正常使用。'
+        button.disabled = !data.allowed
+      } catch {
+        version.textContent = '无法检查版本，请从 Dock 普通启动。'
+      }
+    })
+    button.addEventListener('click', async () => {
+      button.disabled = true
+      result.textContent = '正在检查本机连接…'
+      try {
+        const response = await fetch('/local/desktop/start', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-Desktop-Token': 'DESKTOP_TOKEN'},
+          body: '{}'
+        })
+        const data = await response.json()
+        result.textContent = data.message || data.error
+      } catch {
+        result.textContent = '未收到启动结果，请检查桌面版状态。'
+      } finally {
+        button.disabled = false
+      }
+    })
+  </script>
 </html>

@@ -1,6 +1,7 @@
 """Opt-in offline check: python3 tests/local_codex_smoke.py DESKTOP_CODEX VSCODE_CODEX
 
-Use the two actual app-server executables. Only the model is a local fixture.
+Omit VSCODE_CODEX for the Mac desktop transport and GUI stand-in.
+Use --link with VSCODE_CODEX to test the extension's shared transport.
 No editor window, real login, hook or user workspace is used.
 """
 import argparse
@@ -9,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import shlex
 import tempfile
 import threading
 import time
@@ -94,7 +96,7 @@ def submit(bridge, text, *, image=None, question=False):
     note = dict(id=str(uuid4()), index=1, quote='ok', text=text)
     if image:
         note['images'] = [image]
-    return bridge.submit(str(uuid4()), [note], question=question, round=1)
+    return bridge.submit(str(uuid4()), [note], question=question, round=1, accelerators=("desktop","vscode"))
 
 
 def check(exe, model, data, link=False):
@@ -180,10 +182,12 @@ def check(exe, model, data, link=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('desktop','extension'):
-        parser.add_argument(name, type=lambda value: str(Path(value).resolve(strict=True)))
+    parser.add_argument('desktop', type=lambda value: str(Path(value).resolve(strict=True)))
+    parser.add_argument('extension', nargs='?', type=lambda value: str(Path(value).resolve(strict=True)))
     parser.add_argument('--link',action='store_true')
     args = parser.parse_args()
+    if args.link and not args.extension:
+        parser.error('--link requires an extension executable')
     with tempfile.TemporaryDirectory(prefix='pencil-codex-',dir='/tmp') as folder:
         root = Path(folder).resolve()
         home = root/'codex'
@@ -200,9 +204,16 @@ def main():
             fake = registry/location/'bin/macos-aarch64'
             fake.mkdir(parents=True)
             (fake/'codex').symlink_to(args.extension)
+            (registry/location/'package.json').write_bytes((Path(args.extension).parents[2]/'package.json').read_bytes())
             (registry/'extensions.json').write_text(json.dumps([{
                 'identifier':{'id':'openai.chatgpt'}, 'relativeLocation':location}]))
-            args.extension = str(ROOT/'.pencil-link/bin/pencil-codex')
+            runner = ROOT/'.pencil-link/bin/pencil-codex'
+            if not runner.is_file():
+                runner = root/'fixture-editor'
+                command = shlex.join([sys.executable,'-I',str(ROOT/'vscode_link.py'),'editor'])
+                runner.write_text('#!/bin/sh\nexec '+command+' "$@"\n')
+                runner.chmod(0o700)
+            args.extension = str(runner)
         with ThreadingHTTPServer(('127.0.0.1',0), Responses) as http:
             http.arrivals = []
             http.inputs = []
@@ -226,7 +237,11 @@ stream_max_retries=0
 ''')
             threading.Thread(target=http.serve_forever, daemon=True).start()
             try:
-                check(args.extension, http, root/'desk', args.link)
+                if args.extension:
+                    check(args.extension, http, root/'desk', args.link)
+                else:
+                    from desktop_smoke import check_desktop
+                    check_desktop(args.desktop, http, root/'desk')
             finally:
                 http.release.set()
                 http.shutdown()

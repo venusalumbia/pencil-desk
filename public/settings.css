@@ -1,0 +1,60 @@
+#preferences-open, #preferences button {
+  border: 0; background: transparent; color: var(--green); min-height: 42px;
+  font-weight: 560; border-radius: 10px; font-size: 14px;
+}
+#preferences-open { display:grid; place-items:center; width:42px; flex:none; }
+#preferences-open svg { width:23px; height:23px }
+#dual[hidden] + .navtabs { margin-left:auto }
+#preferences-open:hover, #preferences button:hover { background:#eaf0e8 }
+#preferences {
+  padding:0; width:min(790px,95vw); max-width:none; max-height:94vh; max-height:94dvh;
+  border-radius:20px; overflow:hidden; box-shadow:0 24px 84px #14251c36;
+  text-align:left; overscroll-behavior:contain
+}
+#preferences[open] { display:flex; flex-direction:column }
+.pref-head { display:flex; align-items:center; gap:14px; padding:10px 18px 10px 24px; border-bottom:1px solid var(--line) }
+.pref-head h2 { margin:0; font-size:20px }
+.pref-head span { font-size:13px; color:var(--muted) }
+#preferences #pref-close { margin-left:auto; padding:0 15px; background:var(--green); color:white }
+.pref-body { display:flex; min-height:0; height:min(620px,76vh); height:min(620px,76dvh) }
+#preferences nav { background:#f3f5ed; padding:20px 12px; width:180px; flex:none; border-right:1px solid var(--line) }
+#preferences nav span { display:block; font-weight:600; padding:24px 14px 7px; font-size:12px; color:var(--muted) }
+#preferences nav button { display:block; color:#42564b; width:100%; padding:0 14px; text-align:left; margin-bottom:5px }
+#preferences nav button[aria-pressed=true] { background:#dce9dc; color:#174d39; font-weight:660 }
+#pref-content { flex:1; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; padding:23px 26px 30px; overflow-wrap:anywhere }
+#preferences h3 { font-size:19px; margin:0 0 14px; display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+#preferences .pref-revert { font-size:13px; margin-left:auto; white-space:nowrap; padding:0 4px; min-height:36px }
+#preferences h4 { font-size:15px; margin:18px 0 6px }
+#preferences em { border-radius:7px; background:#f7ecd6; color:#77521b; font-weight:550; font-size:12px; font-style:normal; padding:3px 8px }
+#preferences label { display:flex; align-items:center; gap:16px; justify-content:space-between; border:1px solid var(--line);
+  border-radius:13px; padding:14px 16px; font-weight:600; cursor:pointer; margin:0 0 10px; background:#fafbf6 }
+#preferences small { display:block; color:#5d7065; margin-top:4px; font-size:13px; font-weight:400 }
+#preferences input { appearance:none; -webkit-appearance:none; display:block; margin:0; width:45px; height:27px;
+  background:#87968e; flex:none; border-radius:20px; padding:3px; cursor:pointer }
+#preferences input:before { content:""; display:block; width:21px; height:21px; border-radius:50%; background:white; box-shadow:0 1px 3px #1d372a33 }
+#preferences input:checked { background:var(--green) }
+#preferences input:checked:before { transform:translateX(18px) }
+#preferences input:disabled { opacity:.55; cursor:default }
+#preferences p, #preferences ol, .pref-risk { font-size:14px; line-height:1.7; color:#40534a; margin:6px 0 12px }
+#preferences ol { padding-left:1.45em }
+#preferences li { margin-bottom:7px; padding-left:3px }
+#preferences li::marker { font-weight:600; color:var(--green) }
+#preferences code { font-size:13px; background:#edf2eb; color:var(--green); border-radius:4px; padding:2px 4px }
+.pref-status { display:flex; align-items:center; gap:10px; justify-content:space-between; color:#546b5c; font-size:13px }
+#preferences .pref-status button { flex:none; padding:0 10px; font-size:13px; background:var(--pale) }
+.pref-risk { background:#fbf3e3; color:#744c17; padding:12px 16px; border-radius:12px }
+.pref-risk b { display:block; margin-bottom:3px }
+.pref-status .warn { color:#91551b }
+@media(max-width:690px){
+  #preferences nav { display:flex; padding:6px; width:auto; border:0; border-bottom:1px solid var(--line) }
+  #preferences nav button { padding:3px; margin:0; text-align:center; font-size:13px; line-height:1.35 }
+  #preferences nav span { display:none }
+  .pref-body { flex-direction:column; height:80dvh }
+  #pref-content { padding:16px }
+  .pref-head { padding:8px 12px 8px 16px }
+  .top .subbrand,.top .brandline {display:none}
+}
+@media(max-width:530px){ .top .brand {font-size:0; gap:0} }
+@media(max-width:400px){ .top .brand {display:none} #preferences-open {width:34px} .top {gap:3px} }
+
+#preferences button, #preferences label { -webkit-tap-highlight-color:transparent }

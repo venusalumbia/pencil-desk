@@ -91,7 +91,25 @@ def extension_binary():
     raise RuntimeError('未找到当前 OpenAI VS Code 扩展附带的 Codex，请恢复默认 CLI 设置')
 
 
+# Checked against the bundled CLI in the isolated VS Code smoke test.
+EXTENSION_BASELINES = {'26.1209.41427'}
+
+
+def compatibility(binary=None):
+    try:
+        package = Path(binary or extension_binary()).parents[2]/'package.json'
+        meta = json.loads(package.read_bytes())
+        version = meta['version']
+        allowed = (meta.get('publisher') == 'openai' and meta.get('name') == 'chatgpt'
+                   and version in EXTENSION_BASELINES)
+        return dict(allowed=allowed, version=version)
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return dict(allowed=False, version='未找到扩展或无法核对版本')
+
+
 def connect(path):
+    # The desktop helper also runs without a VS Code virtual environment.
+    sys.path.insert(0, str(ROOT/'vendor/websockets-15.0.1-py3-none-any.whl'))
     from websockets.sync.client import unix_connect
     return unix_connect(str(path),open_timeout=1.5,close_timeout=.2,max_size=None,
                         compression=None,proxy=None)
@@ -126,7 +144,7 @@ def relay(connection):
 
 def editor(binary,args):
     command = server_args(args)
-    if command is None:
+    if command is None or not compatibility(binary)["allowed"]:
         os.execv(binary,[binary,*args])
     child = path = None
     connected = False
@@ -166,7 +184,8 @@ def setup():
     import venv
     if sys.version_info<(3,10):
         raise SystemExit('需要 Python 3.10 或更高版本')
-    extension_binary()
+    if not compatibility()['allowed']:
+        raise SystemExit('尚未验证当前 VS Code 扩展版本，请保留默认 CLI 并使用普通连接。')
     venv.EnvBuilder(with_pip=True).create(ENV)
     subprocess.run([str(PYTHON),'-I','-m','pip','install','--only-binary=:all:',
                     '--no-deps','websockets==15.0.1'],check=True)

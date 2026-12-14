@@ -27,12 +27,15 @@ from qrcodegen import QrCode
 from desktop_route import desktop_thread
 from workspaces import Workspaces
 import collab
+import desktop_link
+import vscode_link
 from read_note import valid_ref
 
 MAX_BODY = 40 * 1024 * 1024
 PUBLIC = (ROOT / 'public').resolve()
 LOCK = threading.Lock()
 PAIR = {}
+DESKTOP_TOKEN = secrets.token_urlsafe(32)
 secure_address = None
 
 
@@ -184,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
             addr=f'http://{address}:{port}/#pair={key}'
             qr = qr_svg(addr) if ip != '127.0.0.1' else '<p>当前没有可供 iPad 访问的局域网 IPv4 地址。连接 Wi-Fi 后刷新此页。</p>'
             label = f'{address}:{port}' if ip != '127.0.0.1' else '仅限 Mac 本机'
-        self.send(200,tpl.replace('<!--QR-->',qr).replace('PAIR_ADDRESS',html.escape(label)).replace('LOCAL_PAIR','http://127.0.0.1:'+str(port)+'/#pair='+key),'text/html; charset=utf-8')
+        self.send(200,tpl.replace('DESKTOP_TOKEN',DESKTOP_TOKEN).replace('<!--QR-->',qr).replace('PAIR_ADDRESS',html.escape(label)).replace('LOCAL_PAIR','http://127.0.0.1:'+str(port)+'/#pair='+key),'text/html; charset=utf-8')
 
     def stream(self, desk):
         with desk.subscribe() as seen:
@@ -230,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
             route=urlsplit(self.path)
             path=route.path
             if path=='/pair': return self.pairing()
+            if path=='/local/desktop/version' and self.local_admin():
+                return self.send(200,desktop_link.compatibility())
             if path=='/health': return self.send(200,{'app':'pencil-desk','ready':True})
             if path.startswith('/api/'):
                 device=self.auth()
@@ -240,6 +245,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,{'threadId':tid if allowed else device.home,'scoped':True})
                 if not allowed: return self.error(403,'此设备未获准访问该对话')
                 desk=desks.get(tid)
+                if path=='/api/compatibility':
+                    return self.send(200,{'desktop':desktop_link.compatibility(),
+                                          'vscode':vscode_link.compatibility()})
                 if path=='/api/collab':
                     return self.send(200,collab.check(desk))
                 if path=='/api/jobs':
@@ -278,6 +286,14 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<length<=MAX_BODY:return self.error(413,'单次内容过大，请减少附图后重试')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('格式无效')
+            if self.path=='/local/desktop/start':
+                if (not self.local_admin() or self.headers.get('Origin') != scheme+self.headers['Host']
+                        or not secrets.compare_digest(self.headers.get('X-Desktop-Token',''),DESKTOP_TOKEN)):
+                    return self.error(403,'请从 Mac 本机配对页启动。')
+                try:
+                    return self.send(200,desktop_link.start())
+                except (OSError,RuntimeError) as exc:
+                    return self.error(503,str(exc))
             if self.path=='/api/pair':
                 with LOCK: exp=PAIR.pop(digest(str(data.get('code',''))),0)
                 if exp<time.time():return self.error(401,'二维码已用过或过期，请刷新 Mac 配对页')
@@ -347,6 +363,10 @@ class Handler(BaseHTTPRequestHandler):
                 id_=str(UUID(data['id']))
                 kind,notes=check_notes(data)
                 refs=[n['id'] for n in notes]
+                channels = data.get('accelerators',[])
+                if (not isinstance(channels,list) or len(channels)>2 or
+                        any(k not in ('desktop','vscode') for k in channels)):
+                    raise ValueError('未知的批注连接方式')
                 expected_round = data.get('round')
                 summary = data.get('summary','')
                 if ('round' in data and type(expected_round) is not int) or not isinstance(summary,str):
@@ -377,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
                     receipt = job_dict(c.execute(
                         'SELECT id,kind,status,refs,result,created,round,summary FROM jobs WHERE id=?',
                         (id_,)).fetchone())
-                desk.submit(id_)
+                desk.submit(id_, tuple(channels))
                 return self.send(202,receipt)
         except (BrokenPipeError,ConnectionResetError):
             pass

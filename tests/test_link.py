@@ -35,10 +35,11 @@ class LinkTests(TestCase):
         missing.call.side_effect=BridgeError('transport','closed')
         unrelated.call.return_value={'data':['other']}
         owner.call.return_value={'data':['target']}
-        with patch('bridge.vscode_link.candidates',return_value=['a','b','c']), \
+        with patch('bridge.vscode_link.compatibility',return_value={'allowed':True}), \
+             patch('bridge.vscode_link.candidates',return_value=['a','b','c']), \
              patch('bridge._RPC',side_effect=[missing,unrelated,owner]) as factory:
             with self.assertRaises(BridgeError):
-                with submission_channel('target') as rpc:
+                with submission_channel('target',('vscode',)) as rpc:
                     self.assertIs(rpc,owner)
                     raise BridgeError('transport','unknown receipt')
             self.assertEqual(factory.call_count,3)
@@ -46,8 +47,9 @@ class LinkTests(TestCase):
                 x.close.assert_called_once()
 
     def test_unavailable_link_falls_back_before_sending(self):
-        with patch('bridge.vscode_link.candidates',return_value=['dead']), \
+        with patch('bridge.vscode_link.compatibility',return_value={'allowed':True}), \
+             patch('bridge.vscode_link.candidates',return_value=['dead']), \
              patch('bridge._RPC',side_effect=[BridgeError('transport','closed'),MagicMock()]) as factory:
-            with submission_channel('target') as rpc:
+            with submission_channel('target',('vscode',)) as rpc:
                 self.assertTrue(rpc)
             self.assertEqual(factory.call_count,2)

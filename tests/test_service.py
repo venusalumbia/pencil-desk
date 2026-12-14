@@ -77,6 +77,27 @@ class TestService(unittest.TestCase):
             time.sleep(.01)
         self.fail('Jobs did not reach a terminal state')
 
+    def test_desktop_start_requires_loopback_page_and_exact_origin(self):
+        route='/local/desktop/start'
+        origin='http://'+self.host
+        with patch.object(server,'port',self.http.server_port,create=True), \
+             patch.object(server,'args',create=True) as args:
+            args.bind='127.0.0.1'
+            with urlopen(origin+'/pair') as r:
+                page=r.read().decode()
+        self.assertIn('启动桌面版并尝试加速',page)
+        self.assertIn(server.DESKTOP_TOKEN,page)
+        headers={'Origin':origin,'X-Desktop-Token':server.DESKTOP_TOKEN}
+        with patch('server.desktop_link.start',return_value={'ok':True}) as start:
+            self.assertEqual(self.req(route,{})[0],403)
+            self.assertEqual(self.req(route,{},dict(headers,Origin='http://other'))[0],403)
+            self.assertEqual(self.req(route,{},dict(Origin=origin))[0],403)
+            with patch.object(server.Handler,'local_admin',return_value=False):
+                self.assertEqual(self.req(route,{},headers)[0],403)
+            start.assert_not_called()
+            self.assertEqual(self.req(route,{},headers)[1],{'ok':True})
+            start.assert_called_once_with()
+
     def test_authentication_and_cache(self):
         self.assertEqual(self.req('/api/history',headers={'Cookie':''})[0],401)
         self.assertEqual(self.req('/api/pair',{'code':'temporary-pair'})[0],401)

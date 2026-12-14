@@ -125,10 +125,11 @@ class Workspace:
         for id_ in pending:
             self.submit(id_)
 
-    def submit(self, id_):
-        POOL.submit(self.run_job, id_)
+    def submit(self, id_, accelerators=()):
+        # A restarted service resumes pending jobs on the ordinary transport.
+        POOL.submit(self.run_job, id_, accelerators)
 
-    def run_job(self, id_):
+    def run_job(self, id_, accelerators=()):
         with self.db() as c:
             if not c.execute("UPDATE jobs SET status='running' WHERE id=? AND status='pending'", (id_,)).rowcount:
                 return
@@ -136,6 +137,8 @@ class Workspace:
         self.notify('jobs')
         try:
             options = {'round':row['round'],'summary':row['summary']} if row['kind'] == 'batch' else {}
+            if accelerators and row['kind'] == 'batch':
+                options['accelerators'] = accelerators
             result = self.adapter.submit(id_, json.loads(row['payload']), row['kind'] == 'question', **options)
             state = 'done'
             if not isinstance(result, dict):
