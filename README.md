@@ -39,7 +39,7 @@
 
 ### 在 VS Code 中使用
 
-1. 在 Mac 上打开 VS Code，按 **⌘ Shift X**，搜索 `openai.chatgpt`，安装 [OpenAI 官方 Codex 扩展](https://marketplace.visualstudio.com/items?itemName=openai.chatgpt) 并登录。
+1. （若已在vscode端登陆codex登陆请忽略这一步）在 Mac 上打开 VS Code，按 **⌘ Shift X**，搜索 `openai.chatgpt`，安装 [OpenAI 官方 Codex 扩展](https://marketplace.visualstudio.com/items?itemName=openai.chatgpt) 并登录。
 2. 打开本地项目，在 Codex 扩展中新建或打开本地对话。首次安装可直接在这里完成[上面的步骤](#第一次使用)。同一台 Mac 已装过插件时，只需输入「打开擘画师」。如果没有识别该指令，重新加载 VS Code 窗口后再试。
 3. 在 iPad 核对对话标题。若仍显示其他对话，轻点「会话」或当前会话标题 →「选择 VS Code 对话」→ 项目名称 → 目标对话。[查看图示与收发测试](docs/使用手册.md#在-vs-code-中使用)
 
