@@ -746,10 +746,12 @@ dialog footer {
 #summary-editor header { flex-wrap: wrap; gap: 4px; }
 #summary-editor .voice-tools { margin-left: auto; }
 
+#skill-switch { top: 12px; }
+#jump-latest { bottom: max(18px, env(safe-area-inset-bottom)); }
+#skill-switch,
 #jump-latest {
   position: absolute;
   z-index: 3;
-  bottom: max(18px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   border-radius: 24px;

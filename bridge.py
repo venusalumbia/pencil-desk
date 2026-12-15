@@ -18,6 +18,7 @@ import vscode_link
 from note_layout import Layout, compact
 from ide_threads import vscode_project
 import setup_hook
+import runtime_paths
 import sys
 import desktop_link
 import subprocess
@@ -63,8 +64,9 @@ class _RPC:
         self.probe_deadline = time.monotonic() + 1.2
         command = [binary,'app-server','--stdio']
         if link:
-            command = [sys.executable,'-I',str(Path(vscode_link.__file__).resolve()),
-                       'connect',str(link)]
+            command = ([sys.executable, 'link'] if runtime_paths.frozen() else
+                       [sys.executable,'-I',str(Path(vscode_link.__file__).resolve())])
+            command += ['connect',str(link)]
         try:
             self.p = subprocess.Popen(
                 command, stdin=subprocess.PIPE,
@@ -862,7 +864,10 @@ class Bridge:
                 script = script.relative_to(self.cwd)
             try:
                 key = read_note.save(self.state_dir.parent/'references.sqlite3',self.thread_id,job_id,entries)
-                reader = f'python3 {shlex.quote(str(script))} {key}'
+                if runtime_paths.frozen():
+                    reader = shlex.join([runtime_paths.public_executable(), 'read', str(key)])
+                else:
+                    reader = f'python3 {shlex.quote(str(script))} {key}'
             except (ValueError,sqlite3.Error,OSError):
                 indexed.clear()  # Deliver the original quotation if storage is unavailable.
         return _build_input(notes,question,summary=summary,round=round,messages=messages,

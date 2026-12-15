@@ -36,6 +36,7 @@ MAX_BODY = 40 * 1024 * 1024
 PUBLIC = (ROOT / 'public').resolve()
 LOCK = threading.Lock()
 PAIR = {}
+SKILL_TOKEN = os.environ.pop("PENCIL_DESK_CONTROL","")
 DESKTOP_TOKEN = secrets.token_urlsafe(32)
 secure_address = None
 auto_tls = None
@@ -213,11 +214,11 @@ class Handler(BaseHTTPRequestHandler):
             label = f'{address}:{port}' if ip != '127.0.0.1' else '仅限 Mac 本机'
         self.send(200,tpl.replace('DESKTOP_TOKEN',DESKTOP_TOKEN).replace('<!--QR-->',qr).replace('PAIR_ADDRESS',html.escape(label)).replace('LOCAL_PAIR','http://127.0.0.1:'+str(port)+'/#pair='+key),'text/html; charset=utf-8')
 
-    def stream(self, desk):
-        with desk.subscribe() as seen:
-            self.stream_events(desk, seen)
+    def stream(self, desk, device):
+        with desks.connected_device(device.token), desk.subscribe() as seen:
+            self.stream_events(desk, seen, device)
 
-    def stream_events(self, desk, seen):
+    def stream_events(self, desk, seen, device):
         self.close_connection = True
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream')
@@ -226,6 +227,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(b'data: ready\n\n')
+            if desks.ticket(device):
+                self.wfile.write(b'data: binding\n\n')
             receipt=collab.sync(desk)
             last_frame=time.monotonic()
             while True:
@@ -246,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.host_ok() or not self.auth():
                     return
                 last_frame=time.monotonic()
+                if 'binding' in topics and not desks.ticket(device):
+                    topics.remove('binding')
                 frame = ''.join(f'data: {name}\n\n' for name in topics) or ': heartbeat\n\n'
                 self.wfile.write(frame.encode())
         except (OSError, sqlite3.Error):
@@ -270,7 +275,11 @@ class Handler(BaseHTTPRequestHandler):
                 tid=parse_qs(route.query).get('thread',[device.home])[0]
                 allowed=desks.allowed(device,tid)
                 if path=='/api/session':
-                    return self.send(200,{'threadId':tid if allowed else device.home,'scoped':True})
+                    state = {'threadId':tid if allowed else device.home,'scoped':True}
+                    binding = desks.ticket(device)
+                    if binding:
+                        state['binding'] = binding
+                    return self.send(200,state)
                 if not allowed: return self.error(403,'此设备未获准访问该对话')
                 desk=desks.get(tid)
                 if path=='/api/compatibility':
@@ -280,7 +289,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,collab.check(desk))
                 if path=='/api/jobs':
                     collab.sync(desk)
-                if path=='/api/events': return self.stream(desk)
+                if path=='/api/events': return self.stream(desk,device)
                 if path=='/api/history':
                     status,payload,tag=desk.history_response(self.headers.get('If-None-Match'),self.headers.get('X-Desk-Delta')=='1')
                     return self.send(status,payload,extra=[('ETag',tag),('Vary','X-Desk-Delta')])
@@ -314,6 +323,16 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<length<=MAX_BODY:return self.error(413,'单次内容过大，请减少附图后重试')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('格式无效')
+            if self.path=='/local/bind':
+                if (not self.local_admin() or self.headers.get('Origin') is not None
+                        or not SKILL_TOKEN or not secrets.compare_digest(
+                            self.headers.get('X-Pencil-Control',''),SKILL_TOKEN)):
+                    return self.error(403,'只允许本机启动器绑定对话')
+                target=str(UUID(str(data.get('threadId'))))
+                with LOCK:
+                    directed=desks.bind_current(target)
+                    PAIR.clear()  # Old QR codes must never grant a different thread.
+                return self.send(200,{'threadId':target,'directed':directed})
             if self.path in ('/local/desktop/start','/local/https'):
                 if (not self.local_admin() or self.headers.get('Origin') != scheme+self.headers['Host']
                         or not secrets.compare_digest(self.headers.get('X-Desktop-Token',''),DESKTOP_TOKEN)):
@@ -339,10 +358,11 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError,RuntimeError) as exc:
                     return self.error(503,str(exc))
             if self.path=='/api/pair':
-                with LOCK: exp=PAIR.pop(digest(str(data.get('code',''))),0)
-                if exp<time.time():return self.error(401,'二维码已用过或过期，请刷新 Mac 配对页')
-                session=secrets.token_urlsafe(40)
-                desks.pair(digest(session))
+                with LOCK:
+                    exp=PAIR.pop(digest(str(data.get('code',''))),0)
+                    if exp<time.time():return self.error(401,'二维码已用过或过期，请刷新 Mac 配对页')
+                    session=secrets.token_urlsafe(40)
+                    desks.pair(digest(session))
                 return self.send(200,{'ok':True},extra=[('Set-Cookie',f'{self.cookie_name}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000' + ('; Secure' if self.secure else ''))])
             route=urlsplit(self.path)
             device=self.auth()
@@ -350,6 +370,15 @@ class Handler(BaseHTTPRequestHandler):
             tid=parse_qs(route.query).get('thread',[None])[0]
             if tid is not None and not desks.allowed(device,tid):
                 return self.error(403,'此设备未获准访问该对话')
+            if route.path=='/api/bind':
+                if not tid or tid!=data.get('threadId'):
+                    return self.error(409,'页面与当前会话不一致')
+                try:
+                    return self.send(200,desks.accept_binding(device,data.get('binding'),data.get('cached')))
+                except ValueError as exc:
+                    return self.error(409,str(exc))
+                except Exception:
+                    return self.error(503,'无法读取刚绑定的对话，已保留原页面')
             if route.path in ('/api/vscode/list','/api/vscode/select'):
                 if not tid or tid!=data.get('threadId'):
                     return self.error(409,'页面与当前会话不一致，请刷新网页后重试')
@@ -508,7 +537,8 @@ def tls_listener(config, bind, listen_port):
     return listener
 
 
-if __name__=='__main__':
+def main():
+    global args, desks, port, hosts, secure_address, auto_tls
     parser=argparse.ArgumentParser()
     parser.add_argument('--thread',required=True)
     parser.add_argument('--data',required=True,type=Path)
@@ -540,3 +570,7 @@ if __name__=='__main__':
         auto_tls.restore(lan)
         threading.Thread(target=auto_tls.timer,daemon=True).start()
     httpd.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

@@ -92,7 +92,9 @@ with tempfile.TemporaryDirectory() as folder, server.ThreadingHTTPServer(('127.0
     print(json.dumps(dict(port=server.port,a=a,b=b,c=c,d=d,e=e,code=code)),flush=True)
     for line in sys.stdin:
         cmd=line.strip()
-        if cmd=='review':
+        if cmd in ('bind-A','bind-B','bind-C'):
+            server.desks.bind_current({'A':a,'B':b,'C':c}[cmd[-1]])
+        elif cmd=='review':
             trusted=True
         elif cmd in ('busy','idle'):
             busy=cmd=='busy'

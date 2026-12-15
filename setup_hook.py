@@ -9,6 +9,7 @@ import shlex
 import sys
 import tempfile
 
+import runtime_paths
 from handoff_gate import HandoffGate, SHELL_GATE
 
 SOURCE = Path(__file__).with_name('pencil_hook.py')
@@ -28,6 +29,9 @@ def installed():
 
 
 def definition():
+    if runtime_paths.frozen():
+        return {'type':'command','command':SHELL_GATE+shlex.join([runtime_paths.public_executable(),'hook']),
+                'timeout':4,'additionalContextLimit':10000}
     return {'type':'command', 'command':SHELL_GATE+shlex.join([sys.executable,'-I','-S','-B',str(installed())]),
             'timeout':4, 'additionalContextLimit':10000}
 
@@ -42,6 +46,10 @@ def interpreter(command, *, current=False):
         args=shlex.split(line)
     except ValueError:
         return None
+    if runtime_paths.frozen():
+        if command == definition()['command']:
+            return Path(args[0])
+        return None  # Leave registrations belonging to a source checkout alone.
     if len(args)!=5 or args[1:4]!=['-I','-S','-B'] or line!=shlex.join(args):
         return None
     path=Path(args[-1])
@@ -55,8 +63,11 @@ def ours(command, *, current=False):
 
 
 def check(rpc,cwd):
-    file=installed()
-    if not file.is_file() or file.is_symlink() or file.read_bytes()!=SOURCE.read_bytes():
+    if runtime_paths.frozen():
+        file=Path(runtime_paths.public_executable())
+    else:
+        file=installed()
+    if not file.is_file() or file.is_symlink() or (not runtime_paths.frozen() and file.read_bytes()!=SOURCE.read_bytes()):
         return dict(ready=False,reason='install')
     info=rpc.call('hooks/list',{'cwds':[str(cwd)]})['data'][0]
     matches=[h for h in info['hooks'] if h.get('eventName')=='userPromptSubmit'
@@ -95,6 +106,12 @@ def configure(enable):
     groups=hooks.get(EVENT,[])
     if not isinstance(groups,list):
         raise ValueError('UserPromptSubmit 格式无法识别')
+    if enable and runtime_paths.frozen():
+        for group in groups:
+            for handler in group['hooks']:
+                line = handler.get('command','')
+                if isinstance(line,str) and str(scripts()/'pencil_hook_') in line:
+                    raise ValueError('请先从源码版移除旧 Hook，避免重复登记')
     kept=[]
     replacing=False
     for group in groups:
@@ -114,6 +131,7 @@ def configure(enable):
     if enable:
         if not replacing:
             kept.append({'hooks':[definition()]})
+    if enable and not runtime_paths.frozen():
         dest=installed()
         if dest.is_symlink() or dest.exists() and dest.read_bytes()!=SOURCE.read_bytes():
             raise ValueError('本地 Hook 副本校验失败，请检查后再安装')
@@ -134,7 +152,7 @@ def configure(enable):
         atomic(path,(json.dumps(data,ensure_ascii=False,indent=2)+'\n').encode())
 
 
-if __name__=='__main__':
+def main():
     parser=argparse.ArgumentParser(description='擘画师 · Mac 双端协作')
     parser.add_argument('action',choices=['install','uninstall','status'])
     args=parser.parse_args()
@@ -155,3 +173,7 @@ if __name__=='__main__':
             print('已移除擘画师的 Hook 注册。重启 Codex 后生效。')
     except (OSError,ValueError,AttributeError,TypeError,KeyError,RuntimeError) as exc:
         parser.exit(1,f'无法完成，请检查 {config()} 和 Codex 版本。{exc}\n')
+
+
+if __name__ == '__main__':
+    main()

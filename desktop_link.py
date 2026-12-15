@@ -220,7 +220,9 @@ def start():
     """Return only a launch acknowledgement; verify the actual writer at send time."""
     if sys.platform != 'darwin':
         raise RuntimeError('此功能仅支持 macOS。')
-    proc = subprocess.Popen([sys.executable,'-I',str(Path(__file__).resolve()),'--session'],
+    command = ([sys.executable,'desktop-session'] if getattr(sys,'frozen',False)
+               else [sys.executable,'-I',str(Path(__file__).resolve()),'--session'])
+    proc = subprocess.Popen(command,
                             start_new_session=True, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     threading.Thread(target=proc.wait,daemon=True).start()
@@ -232,7 +234,7 @@ def start():
     raise RuntimeError('未收到启动结果，请检查桌面版状态，避免重复启动。')
 
 
-if __name__ == '__main__' and sys.argv[1:] == ['--session']:
+def main():
     def report(message, ok=True):
         try:
             print(json.dumps(dict(ok=ok, message=message)), flush=True)
@@ -244,3 +246,7 @@ if __name__ == '__main__' and sys.argv[1:] == ['--session']:
         report(str(exc), False)
     except Exception:
         report('无法启动临时连接，请从 Dock 正常打开。', False)
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--session']:
+    main()

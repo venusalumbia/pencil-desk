@@ -1,11 +1,12 @@
 """One immutable Codex destination per workspace, shared only by authorized sessions."""
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
 import sqlite3
+import secrets
 import threading
 import time
 from uuid import UUID
@@ -31,7 +32,7 @@ class Workspace:
         self.adapter = adapter
         self.gate = gate
         self.events = threading.Condition()
-        self.versions = {'history':0, 'jobs':0, 'docs':0}
+        self.versions = {'history':0, 'jobs':0, 'docs':0, 'binding':0}
         self.history_lock = threading.Lock()
         self.snapshot = self.delta = None
         self.stamp = 0
@@ -182,6 +183,10 @@ class Workspaces:
         self.factory = factory
         self.vscode = VSCodeCatalog(_RPC, excluded=self._question_threads)
         self.lock = threading.Lock()
+        self.binding_lock = threading.RLock()
+        self.connected = Counter()
+        self.pair_target = home
+        self.pending_bind = {}
         self.live = WeakValueDictionary()
         self.recent = deque(maxlen=3)
         self.gate = HandoffGate(root)
@@ -234,10 +239,54 @@ class Workspaces:
             self.recent.append(desk)
             return desk
 
+    @contextmanager
+    def connected_device(self, token):
+        with self.binding_lock:
+            self.connected[token] += 1
+        try:
+            yield
+        finally:
+            with self.binding_lock:
+                self.connected[token] -= 1
+                if not self.connected[token]:
+                    del self.connected[token]
+
+    def bind_current(self, target):
+        # Only the Mac launcher selects a target. A new pairing inherits it,
+        # existing devices keep their original home and per-page grants.
+        target = str(UUID(target))
+        with self.binding_lock, database(self.devices) as c:
+            valid = {row['token'] for row in c.execute(
+                'SELECT token FROM devices WHERE expires>?',(time.time(),))}
+            candidates = valid.intersection(self.connected) or valid
+            self.pair_target = target
+            self.pending_bind.clear()
+            if len(candidates) != 1:
+                return False
+            self.pending_bind[candidates.pop()] = (secrets.token_urlsafe(18),target)
+        with self.lock:
+            listeners = list(self.live.values())
+        for desk in listeners:
+            desk.notify('binding')
+        return True
+
+    def ticket(self, device):
+        with self.binding_lock:
+            return self.pending_bind.get(device.token,(None,None))[0]
+
+    def accept_binding(self, device, ticket, cached=None):
+        def target():
+            with self.binding_lock:
+                pending = self.pending_bind.get(device.token)
+                if not pending or pending[0] != ticket:
+                    raise ValueError('绑定请求已更新或已处理')
+                return pending[1]
+        return self.switch(device,target,cached)
+
     def pair(self, token):
-        with database(self.devices) as c:
+        with self.binding_lock, database(self.devices) as c:
             c.execute('INSERT INTO devices(token,expires,home) VALUES (?,?,?)',
-                      (token,time.time()+86400*90,self.home))
+                      (token,time.time()+86400*90,self.pair_target))
 
     def device(self, token):
         with database(self.devices) as c:
@@ -267,10 +316,12 @@ class Workspaces:
         history = json.loads(payload)
         if not history.get('messages'):
             raise ValueError('当前对话还没有内容，请在 Mac 上发送第一条消息后重试')
-        if current() != target:
-            raise ValueError('Mac 对话刚刚改变，请再点一次刷新')
-        with database(self.devices) as c:
-            c.execute('INSERT OR IGNORE INTO grants VALUES (?,?)',(device.token,target))
+        with self.binding_lock:
+            if current() != target:
+                raise ValueError('Mac 对话刚刚改变，请再点一次刷新')
+            with database(self.devices) as c:
+                c.execute('INSERT OR IGNORE INTO grants VALUES (?,?)',(device.token,target))
+            self.pending_bind.pop(device.token,None)
         result = {'threadId':target,'tag':tag}
         # A content hash is only a bandwidth hint. A cache hit never skips
         # checking the desktop route, current content or device permissions.

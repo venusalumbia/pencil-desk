@@ -17,7 +17,7 @@ test('manual desktop refresh isolates pages, saves a sketch and keeps replies on
   }
   let browser
   try {
-    const {port,a,b,code}=JSON.parse((await lines.next()).value)
+    const {port,a,b,c,code}=JSON.parse((await lines.next()).value)
     const url='http://127.0.0.1:'+port
     browser=await engines[engine].launch({executablePath:engine==='chromium'?process.env.CHROME_BIN:undefined})
     const pad=await browser.newPage({viewport:{width:1100,height:810},hasTouch:true,isMobile:true})
@@ -45,6 +45,38 @@ test('manual desktop refresh isolates pages, saves a sketch and keeps replies on
     assert.equal(await refresh.count(),1)
     assert.equal(await refresh.evaluate(el=>!!el.closest('.railhead')),true)
     await shot('wide')
+    // A lost workspace request after the ticket was consumed must leave A
+    // visible and allow a retry without a second command from the Mac.
+    await pad.route('**/api/docs?**thread='+c,route=>route.abort(),{times:1})
+    await select('bind-C')
+    await pad.waitForFunction(()=>document.querySelector('#toast').textContent.includes('已保留当前页面'))
+    await on('A')
+    await $('#skill-switch').tap()
+    await pad.waitForFunction(()=>document.querySelector('#thread-title').textContent==='首页导航与标题排版')
+    await select('bind-A')
+    await on('A')
+    // A new Mac command targets the invoking conversation, even though
+    // the active desktop window and the existing browser tab still show A.
+    await select('bind-B')
+    await on('B')
+    await $('#round-summary').tap()
+    await $('#summary-text').fill('切换前的草稿')
+    await select('bind-A')
+    await $('#skill-switch').waitFor({state:'visible'})
+    await on('B')
+    await $('#close-summary').tap()
+    await $('#skill-switch').tap()
+    await on('A')
+    await pad.goto('about:blank')
+    await select('bind-B')
+    await pad.goto(url)
+    await on('B')
+    await $('#round-summary').tap()
+    assert.equal(await $('#summary-text').inputValue(),'切换前的草稿')
+    await $('#summary-text').fill('')
+    await $('#close-summary').tap()
+    await select('bind-A')
+    await on('A')
     await select('B')
     const firstSwitch=pad.waitForResponse(r=>r.url().includes('/api/switch'))
     await refresh.tap()

@@ -181,11 +181,22 @@ def editor(binary,args):
 
 
 def setup():
-    import venv
     if sys.version_info<(3,10):
         raise SystemExit('需要 Python 3.10 或更高版本')
     if not compatibility()['allowed']:
         raise SystemExit('尚未验证当前 VS Code 扩展版本，请保留默认 CLI 并使用普通连接。')
+    if getattr(sys, 'frozen', False):
+        from runtime_paths import public_executable, managed
+        wrapper = managed()/'pencil-codex'
+        wrapper.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        command = shlex.join([public_executable(),'link','editor'])
+        from setup_hook import atomic
+        atomic(wrapper,('#!/bin/sh\nexec '+command+' "$@"\n').encode())
+        wrapper.chmod(0o700)
+        print('在 VS Code 设置 chatgpt.cliExecutable 中填入以下路径，重新加载窗口后生效')
+        print(wrapper)
+        return
+    import venv
     venv.EnvBuilder(with_pip=True).create(ENV)
     subprocess.run([str(PYTHON),'-I','-m','pip','install','--only-binary=:all:',
                     '--no-deps','websockets==15.0.1'],check=True)
@@ -197,7 +208,7 @@ def setup():
     print(launcher)
 
 
-if __name__=='__main__':
+def main():
     if sys.argv[1:]==['setup']:
         setup()
     elif sys.argv[1:2]==['editor']:
@@ -211,3 +222,7 @@ if __name__=='__main__':
             relay(conn)
     else:
         raise SystemExit('可选安装命令为 python3 vscode_link.py setup')
+
+
+if __name__ == '__main__':
+    main()

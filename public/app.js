@@ -192,7 +192,7 @@ async function request(path, body, target = thread) {
       ? {}
       : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target ? {...body,threadId:target} : body) }
   const response = await fetch(apiURL(path,target), { ...opts, cache:'no-store',
-    signal:AbortSignal.timeout?.(path==='switch' || path==='vscode/select' ? 20000 : 15000) })
+    signal:AbortSignal.timeout?.(path==='switch' || path==='bind' || path==='vscode/select' ? 20000 : 15000) })
   const data = await response.json()
   if (!response.ok) {
     const e = new Error(data.error || '连接失败')
@@ -1295,7 +1295,10 @@ async function drainUpdates() {
 function resync() { enqueue('ready') }
 function watchdog(ms) {
   clearInterval(pollTimer)
-  pollTimer = setInterval(resync, ms)
+  pollTimer = setInterval(() => {
+    resync()
+    if (stream?.readyState !== 1) checkBinding()
+  }, ms)
 }
 function pauseUpdates() {
   clearInterval(pollTimer)
@@ -1311,6 +1314,7 @@ function connectUpdates() {
   const feed = stream = new EventSource(apiURL('events',thread))
   feed.onmessage = e => {
     if (stream !== feed) return
+    if (e.data === 'binding') return checkBinding()
     if (e.data === 'ready') watchdog(30000)
     enqueue(e.data)
   }
@@ -1388,7 +1392,29 @@ function installWorkspace(result, next) {
   toast(changed ? '已切换至「'+history.title+'」' : '当前对话已更新')
 }
 
-async function refreshThread(choice) {
+// A Mac command is a one-time selection, never a retargeting of the
+// workspace being edited. Keep the old page interactive until it can save.
+let pendingBinding, stagedSelection, bindingCheck = 0
+async function checkBinding() {
+  if (initial || switching || document.hidden) return
+  const seq = ++bindingCheck
+  const live = await request('session').catch(() => null)
+  if (!live || seq !== bindingCheck || switching || live.threadId !== thread) return
+  if (pendingBinding === live.binding || (!live.binding && stagedSelection)) return
+  stagedSelection = undefined
+  pendingBinding = live.binding
+  $('skill-switch').hidden = !pendingBinding
+  if (!pendingBinding || busy || document.hidden || page === 'sketch' ||
+      !$('editor').hidden || !$('summary-editor').hidden ||
+      document.querySelector('dialog[open]') || conversation.hasGesture() ||
+      drawingInProgress() || conversation.drawing() || photoImports ||
+      sketchWidget?.isImporting() || inkWidget?.isImporting()) return
+  await refreshThread(undefined,pendingBinding)
+}
+$('skill-switch').onclick = () => {
+  if (pendingBinding) refreshThread(undefined,pendingBinding)
+}
+async function refreshThread(choice,binding) {
   if (initial || switching) return
   if (busy || $('review').open) return toast('请等待当前提交完成')
   if (drawingInProgress() || conversation.drawing()) return toast('请先完成当前这笔')
@@ -1406,9 +1432,16 @@ async function refreshThread(choice) {
   pendingUpdates.clear()
   try {
     await saveBeforeSwitch()
-    const result=await readSelection(request,choice)
+    // /bind consumes a one-time ticket. Keep its verified selection in
+    // this tab until docs and jobs arrive, so a retry never replays it.
+    if (binding && !stagedSelection) stagedSelection = await request('bind',{binding})
+    const result = binding ? stagedSelection : await readSelection(request,choice)
     const next=result.threadId===thread ? null : await loadWorkspace(result,request)
     installWorkspace(result,next)
+    bindingCheck++
+    stagedSelection = undefined
+    pendingBinding = undefined
+    $('skill-switch').hidden = true
   } catch (e) {
     if (e.status===401) gate(e.message)
     else toast(e instanceof TypeError || e.name==='TimeoutError' ? '暂时无法连接 Mac，已保留当前页面' : e.message)
@@ -1416,6 +1449,7 @@ async function refreshThread(choice) {
     switching=false
     refreshControl.busy(false)
     connectUpdates()
+    if (binding && pendingBinding && !stagedSelection) checkBinding()
   }
 }
 
@@ -1458,6 +1492,7 @@ async function start() {
     setPage(!frozen() && localStorage.getItem(localKey('page')) === 'sketch' ? 'sketch' : 'read')
     setMode(dual && !frozen() && !handoff().done)
     connectUpdates()
+    if (live.binding) checkBinding()
   } catch (e) {
     gate(e.message || '请扫描 Mac 上的配对二维码')
   }

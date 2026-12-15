@@ -129,7 +129,7 @@ def receive(event, root):
         return advance(db,job,turn)
 
 
-if __name__ == '__main__':
+def main():
     try:
         output = receive(json.load(sys.stdin), Path.home()/'Library/Application Support/PencilDesk')
         if output:
@@ -137,3 +137,7 @@ if __name__ == '__main__':
     except Exception:
         # A hook I/O failure must not interrupt unrelated Codex prompts.
         pass
+
+
+if __name__ == '__main__':
+    main()
