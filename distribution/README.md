@@ -2,7 +2,7 @@
 
 [用户试用说明](试用说明.md) · [回到项目](../README.md)
 
-此目录只供维护者使用。普通用户不需要构建环境。[v0.11.0](https://github.com/venusalumbia/pencil-desk/releases/tag/v0.11.0) 以双架构离线插件包进行私有预发布，使用测试密钥，尚未上架官方插件市场。
+此目录只供维护者使用。普通用户不需要构建环境。[v0.11.0](https://github.com/venusalumbia/pencil-desk/tree/v0.11.0) 以双架构离线插件包进行私有预发布，使用测试密钥，尚未上架官方插件市场。
 
 ## 入口与数据
 

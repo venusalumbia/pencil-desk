@@ -1,18 +1,20 @@
 # 擘画师 · Pencil Desk
 
-在 iPad 上用 Apple Pencil 标记 Codex 回复中的多处原文，分别写下修改意见，再一次性发回 Mac 上的原对话。每条批注都保留与原文的对应关系，讨论长回答时，无需反复复制段落或描述位置。
+**在 iPad 上画出想法，把草图和说明一起发回 Mac 上的 Codex 原对话。**
 
-**[首次使用简单上手说明](docs/quick-start.md)** · [接入 VS Code](#在-vs-code-中使用) · [切换对话](#切换对话) · [详细使用手册](docs/使用手册.md)
+想调整一个网页的布局时，可以用 Apple Pencil 在空白画布上画出页面框架，也可以直接在截图上圈出按钮，用箭头指向新位置。画好后点「加入待发批注」，补充要求，核对目标对话后确认发送。整个过程无需另存图片、切换设备传文件或重新粘贴到聊天框。
 
-## v0.11.0 · Mac 插件测试版
+擘画师也支持在 Codex 回复上连续划线、逐处批注和就地提问，适用于 Mac 上的 Codex 桌面版和 VS Code 本地对话。
 
-**[下载 Mac 插件包（ZIP）](https://github.com/venusalumbia/pencil-desk/releases/download/v0.11.0/Pencil-Desk-v0.11.0-macOS.zip)** · [版本说明与 SHA-256 校验文件](https://github.com/venusalumbia/pencil-desk/releases/tag/v0.11.0)
+[源码版使用说明](docs/使用手册.md#源码版安装) · [功能概览](#可以做什么) · [首次使用简单上手说明](docs/quick-start.md) · [接入 VS Code](#在-vs-code-中使用) · [详细使用手册](docs/使用手册.md)
 
-请使用有仓库访问权限的 GitHub 账号登录后下载。同一份压缩包支持 Apple 芯片和 Intel 芯片的 Mac，内含运行环境，无需配置 Python。GitHub 的「Code → Download ZIP」只包含项目源码。
+当前开发版本为 [v0.11.0](https://github.com/venusalumbia/pencil-desk/tree/v0.11.0)。本仓库展示项目源码和设计实现，未公证的 Mac 插件测试包暂不公开下载。
 
 ![页边批注界面。左侧为工具栏，中间为对话原文，右侧为与编号对应的批注卡片。](docs/layout-margin.png)
 
 ## 第一次使用
+
+从源码运行请参阅[源码版安装](docs/使用手册.md#源码版安装)。已收到插件测试包的用户可按以下步骤操作。
 
 将 Mac 和 iPad 接入同一个允许设备互访的可信 Wi-Fi，保持 Mac 唤醒。iPad 使用 Safari 和 Apple Pencil 即可，无需安装或登录 Codex。
 

@@ -2,7 +2,9 @@
 
 擘画师是一款连接 Mac 与 iPad 的 Codex 对话批注工具。你可以在 iPad 上用 Apple Pencil 标记多处原文，分别撰写批注，再一次性提交至原对话。针对需要进一步说明的段落，你还可以直接提问，并在对应的批注中查看 Codex 的答复。
 
-[下载 Mac 插件包](https://github.com/venusalumbia/pencil-desk/releases/download/v0.11.0/Pencil-Desk-v0.11.0-macOS.zip) · [返回项目首页](../README.md)
+[源码版安装](使用手册.md#源码版安装) · [返回项目首页](../README.md)
+
+本页适用于已收到 Mac 插件测试包的用户。
 
 ## 第一次使用
 
